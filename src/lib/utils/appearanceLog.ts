@@ -1,0 +1,304 @@
+/**
+ * Horse appearance from the game's logs, paired to saved genomes by time.
+ *
+ * The client's Unity log (`Player.log`) prints a horse's full appearance
+ * descriptor whenever it loads the model — on mount, and when the player
+ * views the horse in the stable:
+ *
+ *     [15:43:28] Download appearance loop @Horse2(breed=Kb, coatcolorh=44, …)
+ *
+ * The line names no horse. The usual export flow is view → Genes → Save, and
+ * the chat log records each save with the file name, so the descriptor for a
+ * saved genome is the last one loaded before the save. That is a guess from
+ * timing, so every pair carries its gap and a status, and the caller stores
+ * it as inferred. See `docs/design/appearance-study-v1.md` §1a.
+ *
+ * ## Clocks
+ *
+ * `Player.log` lines carry a time of day only. Each login line gives the
+ * full UTC instant of that same moment:
+ *
+ *     [15:42:58] Logged in as character X. Time UTC=11/29/2026 15:42:58. …
+ *
+ * so the bracket clock is anchored to UTC at every login, whatever zone it
+ * runs in, and a backwards jump of more than half a day is a midnight
+ * rollover. Lines before the first login cannot be dated and are dropped.
+ *
+ * The chat log stamps `YY-MM-DD HH:MM:SS` and states a `Timezone Offset` on
+ * its login line. Unverified: that the stamps are local time and the offset
+ * is local minus UTC. The sample logs were all written at offset zero.
+ */
+
+/** One horse appearance as the client loaded it. */
+export interface HorseDescriptor {
+  /** Two-letter breed code, e.g. `Kb` — see `HORSE_BREED_ABBREVIATIONS`. */
+  breed: string;
+  /** Lowercased parameter name to value. Numeric parameters only. */
+  params: Record<string, number>;
+  /** Canonical form of `breed` + `params`: equal keys mean the same look. */
+  key: string;
+  /** UTC milliseconds. */
+  at: number;
+  /** 1-based line in the log. */
+  line: number;
+}
+
+/** A genome the player saved, from the chat log. */
+export interface GenomeSave {
+  /** File name only, e.g. `Genes_KbM0234935908.txt`. */
+  file: string;
+  /** UTC milliseconds. */
+  at: number;
+  /** Character logged in when the file was saved, if known. */
+  character: string | null;
+}
+
+export type PairStatus =
+  /** Paired with the last descriptor before the save. */
+  | 'paired'
+  /** No descriptor was loaded before the save. */
+  | 'no-view'
+  /** The last descriptor is older than `maxGapMs`. */
+  | 'too-old'
+  /** The last descriptor already belongs to an earlier save. */
+  | 'reused'
+  /** The descriptor's breed differs from the genome's. */
+  | 'breed-mismatch';
+
+export interface AppearancePair {
+  save: GenomeSave;
+  /** The candidate descriptor; set for every status except `no-view`. */
+  descriptor: HorseDescriptor | null;
+  /** `save.at − descriptor.at`, or `null` without a descriptor. */
+  gapMs: number | null;
+  status: PairStatus;
+}
+
+export interface PairOptions {
+  /** Longest accepted time from view to save. */
+  maxGapMs?: number;
+  /** Allowed clock skew between the two logs, in either direction. */
+  skewMs?: number;
+  /** Breed code of each saved genome, keyed by file name. */
+  genomeBreeds?: Record<string, string>;
+}
+
+const DEFAULT_MAX_GAP_MS = 15 * 60_000;
+const DEFAULT_SKEW_MS = 2_000;
+const BURST_MS = 5_000;
+const DAY_S = 86_400;
+const HALF_DAY_S = DAY_S / 2;
+
+const DESCRIPTOR_OPEN = '@Horse2(';
+const BRACKET_TIME = /^\[(\d{2}):(\d{2}):(\d{2})\]/;
+const PLAYER_LOGIN = /Logged in as character .*?Time UTC=(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})/;
+const CHAT_STAMP = /^(\d{2})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\t/;
+const CHAT_LOGIN = /Logged In As ([^.]+)\..*?Timezone Offset (-)?(\d{2}):(\d{2}):(\d{2})/;
+const CHAT_SAVE = /\[Status\] Saved genome to (.+?)\s*$/;
+const NUMBER = /^-?\d+(?:\.\d+)?$/;
+
+/**
+ * Parse the body of one `@Horse2(...)` descriptor, the text between the
+ * parentheses. Accepts both forms the client writes: `key=value, …` for the
+ * player's own horse and `Key=Value;…` inside another player's appearance.
+ * Nested tack (`saddle=@eq-…(…)`) and non-numeric values are skipped.
+ * Returns `null` without a breed.
+ */
+export function parseDescriptorBody(body: string): { breed: string; params: Record<string, number> } | null {
+  let breed = '';
+  const params: Record<string, number> = {};
+  for (const field of splitTopLevel(body)) {
+    const eq = field.indexOf('=');
+    if (eq <= 0) continue;
+    const name = field.slice(0, eq).trim().toLowerCase();
+    const value = field.slice(eq + 1).trim();
+    if (name === 'breed') breed = value;
+    else if (!name.startsWith('@') && NUMBER.test(value)) params[name] = Number(value);
+  }
+  return breed ? { breed, params } : null;
+}
+
+/**
+ * Every descriptor of the player's own horses in a `Player.log`, in order.
+ * Descriptors embedded in another character's appearance (`Mount=@Horse2(`)
+ * are not the player's and are skipped, as is anything before the first
+ * login line.
+ */
+export function parsePlayerLog(text: string): HorseDescriptor[] {
+  const out: HorseDescriptor[] = [];
+  const clock = new BracketClock();
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const time = BRACKET_TIME.exec(line);
+    if (!time) continue;
+    const seconds = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
+    const login = PLAYER_LOGIN.exec(line);
+    if (login) {
+      const [, mo, d, y, h, mi, s] = login.map(Number);
+      clock.anchor(seconds, Date.UTC(y, mo - 1, d, h, mi, s));
+    }
+    const at = clock.toUtc(seconds);
+    if (at === null) continue;
+    for (const body of ownDescriptorBodies(line)) {
+      const parsed = parseDescriptorBody(body);
+      if (parsed) out.push({ ...parsed, key: descriptorKey(parsed), at, line: i + 1 });
+    }
+  }
+  return out;
+}
+
+/** Every `Saved genome` line in a chat log, in order. */
+export function parseChatLog(text: string): GenomeSave[] {
+  const out: GenomeSave[] = [];
+  let character: string | null = null;
+  let offsetMs = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const stamp = CHAT_STAMP.exec(line);
+    if (!stamp) continue;
+    const login = CHAT_LOGIN.exec(line);
+    if (login) {
+      character = login[1].trim();
+      const sign = login[2] ? -1 : 1;
+      offsetMs = sign * (Number(login[3]) * 3600 + Number(login[4]) * 60 + Number(login[5])) * 1000;
+      continue;
+    }
+    const save = CHAT_SAVE.exec(line);
+    if (!save) continue;
+    const [, yy, mo, d, h, mi, s] = stamp.map(Number);
+    const local = Date.UTC(2000 + yy, mo - 1, d, h, mi, s);
+    out.push({ file: basename(save[1]), at: local - offsetMs, character });
+  }
+  return out;
+}
+
+/**
+ * Pair each save with the last descriptor loaded before it. Consecutive
+ * copies of one descriptor (the client logs one per asset it loads) count
+ * as a single view. Every save gets a result; only `paired` ones should be
+ * stored without the user confirming them.
+ */
+export function pairSaves(
+  descriptors: readonly HorseDescriptor[],
+  saves: readonly GenomeSave[],
+  options: PairOptions = {},
+): AppearancePair[] {
+  const maxGapMs = options.maxGapMs ?? DEFAULT_MAX_GAP_MS;
+  const skewMs = options.skewMs ?? DEFAULT_SKEW_MS;
+  const views = collapseRepeats([...descriptors].sort((a, b) => a.at - b.at));
+  const claimed = new Set<HorseDescriptor>();
+  const ordered = [...saves].sort((a, b) => a.at - b.at);
+
+  return ordered.map((save) => {
+    const descriptor = lastAtOrBefore(views, save.at + skewMs);
+    if (!descriptor) return { save, descriptor: null, gapMs: null, status: 'no-view' };
+    const gapMs = save.at - descriptor.at;
+    const breed = options.genomeBreeds?.[save.file];
+    let status: PairStatus = 'paired';
+    if (gapMs > maxGapMs) status = 'too-old';
+    else if (claimed.has(descriptor)) status = 'reused';
+    else if (breed && breed !== descriptor.breed) status = 'breed-mismatch';
+    if (status === 'paired') claimed.add(descriptor);
+    return { save, descriptor, gapMs, status };
+  });
+}
+
+/** Maps a log's time-of-day stamps to UTC, re-anchored at every login. */
+class BracketClock {
+  private anchorSeconds = 0;
+  private anchorUtc: number | null = null;
+  private lastSeconds = 0;
+  private days = 0;
+
+  anchor(seconds: number, utc: number): void {
+    this.anchorSeconds = seconds;
+    this.anchorUtc = utc;
+    this.lastSeconds = seconds;
+    this.days = 0;
+  }
+
+  toUtc(seconds: number): number | null {
+    if (this.anchorUtc === null) return null;
+    if (seconds < this.lastSeconds - HALF_DAY_S) this.days++;
+    this.lastSeconds = seconds;
+    return this.anchorUtc + (seconds + this.days * DAY_S - this.anchorSeconds) * 1000;
+  }
+}
+
+/** Bodies of the `@Horse2(...)` descriptors on a line that are not another character's mount. */
+function ownDescriptorBodies(line: string): string[] {
+  const bodies: string[] = [];
+  let from = 0;
+  for (;;) {
+    const start = line.indexOf(DESCRIPTOR_OPEN, from);
+    if (start < 0) return bodies;
+    const open = start + DESCRIPTOR_OPEN.length;
+    const close = matchingParen(line, open);
+    if (close < 0) return bodies;
+    if (!line.slice(0, start).endsWith('Mount=')) bodies.push(line.slice(open, close));
+    from = close + 1;
+  }
+}
+
+/** Index of the `)` closing a group whose content starts at `open`, or -1. */
+function matchingParen(text: string, open: number): number {
+  let depth = 1;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Split on `,` or `;` outside any nested parentheses. */
+function splitTopLevel(body: string): string[] {
+  const fields: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if ((c === ',' || c === ';') && depth === 0) {
+      fields.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  fields.push(body.slice(start));
+  return fields;
+}
+
+function descriptorKey(d: { breed: string; params: Record<string, number> }): string {
+  const fields = Object.keys(d.params)
+    .sort()
+    .map((k) => `${k}=${d.params[k]}`);
+  return [`breed=${d.breed}`, ...fields].join(';');
+}
+
+/**
+ * Drop each descriptor that repeats the one before it within `BURST_MS`:
+ * one model load logs a copy per asset. A later reload of the same horse is
+ * a new view and is kept, so its time is the one a save is measured from.
+ */
+function collapseRepeats(sorted: HorseDescriptor[]): HorseDescriptor[] {
+  return sorted.filter((d, i) => {
+    const prev = sorted[i - 1];
+    return !prev || d.key !== prev.key || d.at - prev.at > BURST_MS;
+  });
+}
+
+/** Last element with `at <= t`, by binary search over a time-sorted list. */
+function lastAtOrBefore(sorted: readonly HorseDescriptor[], t: number): HorseDescriptor | null {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid].at <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? sorted[lo - 1] : null;
+}
+
+function basename(path: string): string {
+  return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+}
