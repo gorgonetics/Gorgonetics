@@ -245,8 +245,8 @@ onDestroy(stop);
 <style>
   .plw {
     position: fixed;
-    right: 12px;
-    bottom: 12px;
+    right: var(--space-lg);
+    bottom: var(--space-lg);
     width: 600px;
     max-height: 70vh;
     display: flex;
@@ -264,9 +264,9 @@ onDestroy(stop);
   }
   .plw-head {
     display: flex;
-    gap: 8px;
+    gap: var(--space-sm);
     align-items: center;
-    padding: 6px 8px;
+    padding: var(--space-xs) var(--space-sm);
     background: #c47f00;
     color: #fff;
   }
@@ -284,16 +284,16 @@ onDestroy(stop);
   }
   .plw-controls {
     display: flex;
-    gap: 8px;
-    padding: 6px 8px;
+    gap: var(--space-sm);
+    padding: var(--space-xs) var(--space-sm);
     align-items: center;
   }
   .plw-body {
     overflow: auto;
-    padding: 0 8px 8px;
+    padding: 0 var(--space-sm) var(--space-sm);
   }
   h4 {
-    margin: 8px 0 4px;
+    margin: var(--space-sm) 0 var(--space-2xs);
   }
   .plw-item {
     padding: 3px 0;
@@ -302,8 +302,8 @@ onDestroy(stop);
   .plw-params {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 10px;
-    padding: 4px 0 4px 12px;
+    gap: var(--space-2xs) var(--space-md);
+    padding: var(--space-2xs) 0 var(--space-2xs) var(--space-lg);
     font-family: monospace;
   }
   .ok {

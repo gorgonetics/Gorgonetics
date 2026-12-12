@@ -407,6 +407,10 @@ struct LogChunk {
 /// polls this to tail the game's log without re-reading the whole file.
 #[tauri::command]
 fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
+    // Reads any path the webview names, so it stays out of release builds.
+    if !cfg!(debug_assertions) {
+        return Err("read_log_from is for dev builds only".into());
+    }
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(&path).map_err(|e| format!("open {path}: {e}"))?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -433,6 +437,9 @@ struct FileTime {
 /// save time of each genome when the chat log has no line for it.
 #[tauri::command]
 fn list_genome_saves(dir: String) -> Result<Vec<FileTime>, String> {
+    if !cfg!(debug_assertions) {
+        return Err("list_genome_saves is for dev builds only".into());
+    }
     let mut out = Vec::new();
     for entry in std::fs::read_dir(&dir).map_err(|e| format!("read {dir}: {e}"))? {
         let entry = entry.map_err(|e| e.to_string())?;
