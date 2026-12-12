@@ -202,14 +202,10 @@ are keyed by the same hash, so they travel on the shared-pet doc itself, not
 in a collection of their own (which would need a second query per page and a
 join on every read).
 
-- **Field.** A new optional `appearance` on `/pets` docs:
-  `{ descriptor: string, status: 'inferred' | 'confirmed' }`. `descriptor`
-  is the canonical descriptor key (`breed=Kb;coatcolorh=…`, or
-  `species=beewasp;…`), the same string stored locally as `descriptor_key`;
-  the reader parses it back to numbers. A string, not a map of ~80 numbers:
-  rules can bound it cheaply (`size() <= 4096`, a pattern of `name=number`
-  pairs), where validating each key of a map would eat into the rule's
-  1000-expression budget that `isValidTagList` already strains.
+- **Field.** A new optional `appearance` on `/pets` docs carrying the look
+  and its status (inferred / confirmed). Its encoding is undecided (see Open):
+  either the canonical descriptor string (`breed=Kb;coatcolorh=64;…`, the same
+  string stored locally as `descriptor_key`) or a map of numbers.
 - **Writes.** No new write shape. A pet shared after its look is recorded
   carries `appearance` in its first-share doc. A look recorded for a pet
   already shared goes out as a correction doc (the existing append-only
@@ -232,6 +228,15 @@ join on every read).
   before.
 - **Privacy.** No view time at all: the field holds only the look and its
   status. No character name beyond what the shared pet already carries.
+- **Open: encoding of `appearance`** (undecided, 2026-12-12).
+  - *Descriptor string*: rules check only length (`size() <= 4096`) and a
+    `name=number;…` pattern, cheap against the rule's 1000-expression budget
+    that `isValidTagList` already strains; the app parses it back. Cannot be
+    queried by one component in Firestore (the solver reads whole looks anyway).
+  - *Map of numbers*: readable in the console and queryable per component;
+    rules check only that it is a map of bounded size, not each key or value
+    type (per-key checks would cost ~80 expressions), so the reader must
+    validate the values.
 - **Open.** Whether to upload inferred looks at all; whether a correction
   should carry forward the previous `appearance` automatically (simplest for
   readers) or rely on the "latest with appearance" read rule.
