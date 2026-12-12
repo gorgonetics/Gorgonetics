@@ -58,7 +58,7 @@ function chatFileName(d: Date): string {
   return `Chat-${p(d.getFullYear() % 100)}-${p(d.getMonth() + 1)}-${p(d.getDate())}.log`;
 }
 
-/** Read Player.log, today's and yesterday's chat logs, and the gene files' times. */
+/** Read Player-prev.log and Player.log, the last four days of chat logs, and the gene files' times. */
 export async function readGameLogs(): Promise<LogsResult> {
   if (!isTauri()) return { ok: false, reason: 'Only available in the desktop app.' };
   if (detectPlatform() !== 'windows') {
@@ -79,11 +79,20 @@ export async function readGameLogs(): Promise<LogsResult> {
   } catch (err) {
     return { ok: false, reason: `Could not read Player.log next to the Reports folder (${String(err)}).` };
   }
+  // The game keeps the previous launch's log as Player-prev.log. Read first,
+  // so saves from before a restart still pair; each file starts with its own
+  // login line, which re-anchors the clock.
+  try {
+    player = `${await fs.readTextFile(`${gameDir}/Player-prev.log`, opts)}\n${player}`;
+  } catch {
+    // No previous launch.
+  }
 
-  // A session can cross midnight: yesterday's file holds its first saves.
+  // The previous launch may be days old, and a session can cross midnight.
   const now = new Date();
   const chats: string[] = [];
-  for (const day of [new Date(now.getTime() - 86_400_000), now]) {
+  for (const back of [3, 2, 1, 0]) {
+    const day = new Date(now.getTime() - back * 86_400_000);
     try {
       chats.push(await fs.readTextFile(`${gameDir}/ChatLogs/${chatFileName(day)}`, opts));
     } catch {
@@ -170,7 +179,7 @@ export async function recordObservations(observations: readonly AppearanceObserv
 // --- capture ---
 
 /**
- * Pair the gene files saved while the current Player.log was written with
+ * Pair the gene files saved while Player.log or Player-prev.log was written with
  * the look viewed before each save, and store the pairs as inferred. Runs
  * after an import; a file whose genome is not imported is left for later.
  */
