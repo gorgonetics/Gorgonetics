@@ -127,6 +127,12 @@ New animals keep pairing automatically on save (§1a). This needs the
 collection: pairs persist at the click, which also removes the risk of the
 game overwriting `Player.log` on its next launch.
 
+The same panel also lists stabled animals whose **attributes** are missing:
+`attributes_measured` false, i.e. not parsed from a structured name and not
+entered by the player. Those get a "needs attributes" mark in My Pets and a
+prompt to open the pet and enter the readings. The flag already exists; no
+schema change is needed for this part.
+
 ## 2. Gene side
 
 The horse gene assets give every gene a coarse `appearance` category but, unlike
