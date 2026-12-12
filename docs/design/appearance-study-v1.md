@@ -1,10 +1,23 @@
 # Appearance study — v1 Scope (draft)
 
-Issue: TBD. Status: scoping. Nothing built.
+Issue: TBD. Status: Phase 0 tooling built (parser, time pairing, probe,
+`measure:appearance`, dev live watcher). Capture not built.
 
-Extend the study engine from the seven attributes to horse **appearance**:
-learn which genes drive which visible trait, then predict a foal's look
-(e.g. "has a horn") from its parents' genomes.
+Extend the study engine from the seven attributes to **appearance**: learn
+which genes drive which visible trait, then predict a foal's look (e.g. "has
+a horn") from its parents' genomes. Horses first; bees and wasps too (§1b).
+
+## 0. Findings from the first live session (2026-12-12)
+
+- Viewing a horse and saving its genes logged one descriptor; both test saves
+  paired (gaps 8 s and 18 s).
+- The chat log reaches disk minutes late and has no line for saves made while
+  it is not logging. The gene file's modification time is the fallback
+  (`withFileTimeSaves`), used by the watcher and the runner.
+- The gene file name is the genome's `Entity=` name with spaces removed.
+- **The game will not save a horse's genes a second time.** The re-save
+  backfill of §1a does not work, so already-imported horses need manual
+  pairing (§1c).
 
 ## 1. Data source
 
@@ -57,10 +70,62 @@ Guards against a wrong pair:
 - Store the pairing as *inferred*, with the gap, and let the user confirm or
   re-pair. A wrong pair corrupts the corpus like a mis-recorded attribute.
 
-**Backfill is possible for stabled horses only**: view each one and save its
-genome again. The importer already dedupes identical genomes by hash, so the
-re-save only adds the descriptor. Released, sold and community horses cannot
-be backfilled.
+~~Backfill by re-saving~~: ruled out, the game refuses a second save of the
+same animal (§0). Backfill uses manual pairing instead (§1c).
+
+## 1b. Bees and wasps
+
+`Player.log` also prints bee descriptors, a different shape from the horse
+one:
+
+```
+@FaeBee(skin=^Mat-Bee3, bodycolorh=63, bodycolors=1.06, bodycolorv=1.05,
+  wingcolorh=241, wingcolors=0.41, wingcolorv=0.95, colorlookup_glow=30,
+  scalelookup=0, scalelookup_head=10, scalelookup_antenna=-20,
+  scalelookup_wing=-15, scalelookup_tail=-15, deformitylookup_leftleg=-15,
+  deformitylookup_rightleg=0, deformitylookup_leftantenna=-35,
+  deformitylookup_rightantenna=15, particlelookup_mount=-5, particlelookup_name=5)
+```
+
+(floats shortened; the log prints them unrounded, e.g. `1.0500000000000003`.)
+
+- No `breed=` field; `skin=^Mat-Bee3` may stand for it. Unverified.
+- Values are floats and can be negative. The `*lookup*` values seen so far are
+  multiples of 5, which suggests sums of ±5 steps. Unverified.
+- Unlike horses, the beewasp gene assets already name a specific target per
+  gene: Body/Wing Color Hue, Saturation, Intensity; Body/Head/Antenna/Wing/Tail
+  Scale; Leg and Antenna Deformity; Glow; Particles; Particle Location. These
+  line up almost one to one with the descriptor keys (`bodycolorh` ↔ Body
+  Color Hue, `scalelookup_head` ↔ Head Scale, …). The mapping is a hypothesis
+  from names, but a much stronger prior than the horse categories, so bees may
+  be the easier first target for the solver.
+- Unknowns: left/right parameters against one "Leg Deformity" category; what
+  `scalelookup` (no suffix) and `particlelookup_name` correspond to; whether
+  wasps log under another template (none seen yet); whether a bee viewed in
+  the stable logs as a horse does.
+
+`appearanceLog.ts` reads `@Horse2(` only. Capture needs a per-species
+descriptor reader and per-species key; pairing (§1a, §1c) is unchanged.
+
+## 1c. Manual pairing for animals already imported
+
+Since a saved animal cannot be saved again, an imported animal gets its
+descriptor by a confirmed manual pair (the user's proposal):
+
+1. The app lists imported animals with no appearance yet, stabled first, and
+   names the next one.
+2. The player views it in the stable and clicks "It's on screen". The app pairs
+   the latest descriptor of that species to the pet, stored as **confirmed**.
+3. Refuse the pair when the latest descriptor is older than ~30 s, its breed
+   differs from the pet's, or it is identical to a descriptor already paired to
+   another pet. Other players' mounts are already skipped.
+4. Viewing the same animal again adds a second observation: the determinism
+   check of §3 comes for free.
+
+New animals keep pairing automatically on save (§1a). This needs the
+`appearance` table of Phase 1, so manual pairing moves into Phase 0
+collection: pairs persist at the click, which also removes the risk of the
+game overwriting `Player.log` on its next launch.
 
 ## 2. Gene side
 
@@ -104,10 +169,10 @@ work. Collect 10–20 known pairs, then check offline:
 5. **Thresholds** — whether `hashorn` is a score with a cut-off (98 → antlers
    on the user's main horse; a Pt horse reads 53, look unknown).
 
-Collection protocol: in one client session, view each stabled horse and save
-its genome (§1a), then send `Player.log` plus that day's chat log. The chat
-log's `Saved genome` lines give the pairing. View one horse twice to test
-determinism.
+Collection protocol: new animals pair on save (§1a, chat log or file time);
+animals already imported pair by the manual flow of §1c. View one animal twice
+to test determinism. `pnpm measure:appearance` runs the checks; the chat log is
+optional there. Run the same checks on bees (§1b) once their reader exists.
 
 ## 4. Phases after feasibility
 
@@ -134,6 +199,11 @@ determinism.
 
 ## 6. Open questions
 
-- Is the stable-view descriptor the same format as the mount one?
-- Where does the client write chat logs, and are they on by default?
+- ~~Is the stable-view descriptor the same format as the mount one?~~ Yes,
+  seen live 2026-12-12.
+- ~~Where does the client write chat logs?~~ `ChatLogs/Chat-YY-MM-DD.log`,
+  written late and with gaps (§0).
+- Does viewing a stabled animal that is not the mount log a new descriptor?
+  Needed for §1c; user-observed for horses, not yet checked for bees.
+- Bee open questions: see §1b.
 - Is `breed=` the selector-expressed breed, or the registered breed?
