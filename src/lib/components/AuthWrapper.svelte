@@ -11,6 +11,7 @@ import {
   backfillPetLociIfNeeded,
   backfillPositiveGenesIfNeeded,
 } from '#lib/services/petService.js';
+import { captureAfterImport, refreshObserved } from '#lib/stores/appearance.js';
 import { refreshPendingImportCount } from '#lib/stores/gameImport.js';
 import { appState } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
@@ -42,6 +43,8 @@ async function runLiveScan(): Promise<void> {
       pendingRescan = false;
       // autoScanGameFolder refreshes the pets store itself on a DB change (#253).
       await autoScanGameFolder();
+      // Pair what was just saved with the look viewed before it (§1a).
+      await captureAfterImport();
     } while (pendingRescan);
   } catch (err) {
     console.warn('live game-folder scan failed:', err);
@@ -100,6 +103,7 @@ onMount(async () => {
   await loadDemoPetsIfNeeded();
   await settingsActions.load();
   ready = true;
+  void refreshObserved();
 
   // Run startup backfills sequentially, off the critical path. They each
   // briefly hold SQLite's writer lock; running them in parallel just makes

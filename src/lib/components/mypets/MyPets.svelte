@@ -12,6 +12,7 @@
 import BulkSharePetDialog from '#lib/components/community/BulkSharePetDialog.svelte';
 import GenomeGridDiff from '#lib/components/comparison/GenomeGridDiff.svelte';
 import FreeSlotsDialog from '#lib/components/mypets/FreeSlotsDialog.svelte';
+import InGameTodoDialog from '#lib/components/mypets/InGameTodoDialog.svelte';
 import NameBackfillDialog from '#lib/components/mypets/NameBackfillDialog.svelte';
 import Roster from '#lib/components/mypets/Roster.svelte';
 import PetVisualization from '#lib/components/pet/PetVisualization.svelte';
@@ -22,12 +23,15 @@ import PageHeader from '#lib/components/shared/PageHeader.svelte';
 import { isPlaceholderConfig } from '#lib/firebase.js';
 import { getSupportedSpecies, normalizeSpecies } from '#lib/services/configService.js';
 import { updatePet } from '#lib/services/petService.js';
+import { observed } from '#lib/stores/appearance.js';
 import { bulkShareJob, startBulkShare } from '#lib/stores/bulkShare.svelte.js';
 import { pendingImportCount } from '#lib/stores/gameImport.js';
 import { clearMyPetsSelection, getMyPetsFilters, myPetsView } from '#lib/stores/mypets.svelte.js';
 import { allTags, appState, loading, pets } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
 import { type Gender, type Pet } from '#lib/types/index.js';
+import { needsAppearance, needsAttributes } from '#lib/utils/appearanceCapture.js';
+import { isTauri } from '#lib/utils/environment.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
 import { MIN_POPULATION } from '#lib/utils/geneticQuality.js';
 import { createGenomeUploadController } from '#lib/utils/genomeUploadController.svelte.js';
@@ -183,6 +187,13 @@ let bulkShareOpen = $state(false);
  * that species' stabled population.
  */
 let freeSlotsOpen = $state(false);
+
+// Stabled animals that need the player in the game: a look to record (desktop
+// only, it reads the game log) or attributes to enter. See InGameTodoDialog.
+let inGameOpen = $state(false);
+const inGamePending = $derived(
+  (isTauri() ? needsAppearance($pets, $observed).length : 0) + needsAttributes($pets).length,
+);
 
 // Pets whose structured name was never read into their attributes. The
 // button only appears when there is something to fill or review.
@@ -347,6 +358,15 @@ const canShareAll = $derived(!isPlaceholderConfig && shareablePets.length > 0);
           onclick={() => { freeSlotsOpen = true; }}
         >🏠 Free up slots</button>
       {/if}
+      {#if isTauri() && (inGamePending > 0 || inGameOpen)}
+        <button
+          type="button"
+          class="act-btn"
+          data-testid="mypets-ingame-todo"
+          title="Stabled animals whose look or attributes need you in the game"
+          onclick={() => { inGameOpen = true; }}
+        >🎮 To do in game ({inGamePending})</button>
+      {/if}
       {#if nameBackfillPending > 0 || nameBackfillOpen}
         <button
           type="button"
@@ -394,6 +414,10 @@ const canShareAll = $derived(!isPlaceholderConfig && shareablePets.length > 0);
       {/if}
     </div>
   </div>
+
+  {#if inGameOpen}
+    <InGameTodoDialog onClose={() => { inGameOpen = false; }} />
+  {/if}
 
   {#if nameBackfillOpen}
     <NameBackfillDialog onClose={() => { nameBackfillOpen = false; }} />
