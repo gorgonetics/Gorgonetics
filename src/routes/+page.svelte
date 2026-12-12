@@ -12,6 +12,11 @@ import StatusBanner from '#lib/components/shared/StatusBanner.svelte';
 import StudyView from '#lib/components/study/StudyView.svelte';
 import { activeTab, appState, error, loading, notice, pets } from '#lib/stores/pets.js';
 import { editingPet, settingsOpen, uiActions } from '#lib/stores/ui.js';
+import { isTauri } from '#lib/utils/environment.js';
+
+// The log watcher tails files on disk, so it only exists in the Tauri dev
+// build. In a plain browser (the E2E suite) it would only cover the page.
+const showLogWatcher = import.meta.env.DEV && isTauri();
 
 onMount(async () => {
   await appState.loadPets();
@@ -67,7 +72,7 @@ onMount(async () => {
 		{/key}
 	{/if}
 
-	{#if import.meta.env.DEV}
+	{#if showLogWatcher}
 		<PlayerLogWatcher />
 	{/if}
 
