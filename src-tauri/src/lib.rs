@@ -51,7 +51,11 @@ async fn db_execute_transaction(
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let mut results = Vec::with_capacity(statements.len());
     for stmt in statements {
-        let mut q = sqlx::query(&stmt.sql);
+        // sqlx 0.9 refuses non-'static SQL unless it is explicitly marked.
+        // The statements come from our own frontend, with values bound as
+        // parameters below, exactly as tauri-plugin-sql's own `execute`
+        // does (it wraps its SQL in AssertSqlSafe too).
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(stmt.sql));
         for v in stmt.params {
             if v.is_null() {
                 q = q.bind(None::<JsonValue>);
