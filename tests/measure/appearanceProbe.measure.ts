@@ -7,7 +7,9 @@
  *   APPEARANCE_GENES_DIR=~/Downloads/Reports \
  *   pnpm measure:appearance
  *
- * Chat logs may be files or folders (every `Chat-*.log` in them). Optional:
+ * Chat logs are optional and may be files or folders (every `Chat-*.log` in
+ * them); a gene file the chat log has no line for is dated by its modification
+ * time. Optional:
  * `APPEARANCE_MAX_GAP_MIN` (default 15), `APPEARANCE_OUT` to also write the
  * report as JSON.
  */
@@ -18,7 +20,7 @@ import { join, resolve } from 'node:path';
 import { it } from 'vitest';
 import { parseGenome, parseGenomeFileGenes, parseGenomeFileHeader } from '#lib/services/genomeParser.js';
 import { HORSE_BREED_ABBREVIATIONS } from '#lib/types/index.js';
-import { pairSaves, parseChatLog, parsePlayerLog } from '#lib/utils/appearanceLog.js';
+import { pairSaves, parseChatLog, parsePlayerLog, withFileTimeSaves } from '#lib/utils/appearanceLog.js';
 import { type GeneMeta, type ProbeHorse, probeAppearance } from '#lib/utils/appearanceProbe.js';
 import { toGeneId } from '#lib/utils/geneAnalysis.js';
 import { breedFromSelectors } from '#lib/utils/wildPet.js';
@@ -59,8 +61,8 @@ it('probes whether horse appearance follows the genes', () => {
   const playerLogs = list('APPEARANCE_PLAYER_LOGS');
   const chatLogs = chatFiles(list('APPEARANCE_CHAT_LOGS'));
   const genesDir = expand(process.env.APPEARANCE_GENES_DIR ?? '');
-  if (!playerLogs.length || !chatLogs.length || !process.env.APPEARANCE_GENES_DIR) {
-    throw new Error('Set APPEARANCE_PLAYER_LOGS, APPEARANCE_CHAT_LOGS and APPEARANCE_GENES_DIR');
+  if (!playerLogs.length || !process.env.APPEARANCE_GENES_DIR) {
+    throw new Error('Set APPEARANCE_PLAYER_LOGS and APPEARANCE_GENES_DIR (APPEARANCE_CHAT_LOGS is optional)');
   }
 
   const geneMeta = loadGeneMeta();
@@ -69,7 +71,21 @@ it('probes whether horse appearance follows the genes', () => {
   );
 
   const descriptors = playerLogs.flatMap((p) => parsePlayerLog(readFileSync(p, 'utf-8')));
-  const saves = chatLogs.flatMap((p) => parseChatLog(readFileSync(p, 'utf-8')));
+  const maxGapMs = Number(process.env.APPEARANCE_MAX_GAP_MIN ?? 15) * 60_000;
+  // The chat log misses saves (late flush, logging off), so a gene file with no
+  // chat line is dated by its modification time, within the logged window.
+  const geneFiles = readdirSync(genesDir)
+    .filter((f) => /^Genes_.*\.txt$/.test(f))
+    .map((file) => ({ file, modifiedAt: statSync(join(genesDir, file)).mtimeMs }));
+  const times = descriptors.map((d) => d.at);
+  const window = times.length
+    ? { from: Math.min(...times) - 60_000, to: Math.max(...times) + maxGapMs }
+    : { from: 0, to: -1 };
+  const { saves, fromFileTime } = withFileTimeSaves(
+    chatLogs.flatMap((p) => parseChatLog(readFileSync(p, 'utf-8'))),
+    geneFiles,
+    window,
+  );
 
   const genomes = new Map<string, { breed: string; genes: Record<string, string>; hash: string }>();
   const missing: string[] = [];
@@ -98,7 +114,6 @@ it('probes whether horse appearance follows the genes', () => {
   const genomeBreeds = Object.fromEntries(
     [...genomes].filter(([, g]) => g.breed).map(([file, g]) => [file, codeOf[g.breed]]),
   );
-  const maxGapMs = Number(process.env.APPEARANCE_MAX_GAP_MIN ?? 15) * 60_000;
   const pairs = pairSaves(descriptors, saves, { maxGapMs, genomeBreeds });
 
   const horses: ProbeHorse[] = [];
@@ -123,13 +138,13 @@ it('probes whether horse appearance follows the genes', () => {
   const report = probeAppearance(horses, geneMeta, genomeKeys, descriptorKeys);
   const minutes = (ms: number | null) => (ms === null ? '-' : `${(ms / 60_000).toFixed(1)}m`);
   const out = [
-    `${descriptors.length} descriptors, ${saves.length} saves, ${missing.length} gene files missing`,
+    `${descriptors.length} descriptors, ${saves.length} saves (${fromFileTime.size} by file time), ${missing.length} gene files missing`,
     ...missing.map((f) => `  missing ${f}`),
     '',
     'Pairing',
     ...pairs.map(
       (p) =>
-        `  ${p.save.file.padEnd(40)} ${p.status.padEnd(15)} gap ${minutes(p.gapMs).padStart(7)} ${p.descriptor?.breed ?? ''}${genomes.has(p.save.file) ? '' : ' (no gene file, not used)'}`,
+        `  ${p.save.file.padEnd(40)} ${p.status.padEnd(15)} gap ${minutes(p.gapMs).padStart(7)} ${p.descriptor?.breed ?? ''}${fromFileTime.has(p.save.file) ? ' (file time)' : ''}${genomes.has(p.save.file) ? '' : ' (no gene file, not used)'}`,
     ),
     '',
     `1. Determinism: ${report.determinism.length} genome(s) with differing descriptors`,

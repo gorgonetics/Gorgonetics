@@ -15,6 +15,7 @@ import {
   pairSaves,
   parseChatLog,
   parsePlayerLog,
+  withFileTimeSaves,
 } from '#lib/utils/appearanceLog.js';
 import { isTauri } from '#lib/utils/environment.js';
 
@@ -98,20 +99,15 @@ async function readFileTimes(): Promise<boolean> {
 
 function recompute() {
   descriptors = parsePlayerLog(player.text);
-  const saves = parseChatLog(chat.text);
-  // The chat log reaches disk late and misses saves made while it is not
-  // logging, so a gene file saved since this Player.log's first horse view
-  // with no chat line is dated by its modification time instead.
-  const since = descriptors.length ? descriptors[0].at - 60_000 : Number.POSITIVE_INFINITY;
-  const inChat = new Set(saves.map((s) => s.file));
-  const byFile = new Set<string>();
-  for (const f of fileTimes) {
-    if (f.modified_ms >= since && !inChat.has(f.name)) {
-      saves.push({ file: f.name, at: f.modified_ms, character: null });
-      byFile.add(f.name);
-    }
-  }
-  fromFileTime = byFile;
+  // Live: anything saved since this Player.log's first horse view counts.
+  const from = descriptors.length ? descriptors[0].at - 60_000 : Number.POSITIVE_INFINITY;
+  const merged = withFileTimeSaves(
+    parseChatLog(chat.text),
+    fileTimes.map((f) => ({ file: f.name, modifiedAt: f.modified_ms })),
+    { from, to: Number.POSITIVE_INFINITY },
+  );
+  const saves = merged.saves;
+  fromFileTime = merged.fromFileTime;
   const genomeBreeds: Record<string, string> = {};
   for (const s of saves) {
     const code = breedCode(petForFile(s.file));

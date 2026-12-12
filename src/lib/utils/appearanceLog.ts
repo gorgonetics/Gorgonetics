@@ -172,6 +172,38 @@ export function parseChatLog(text: string): GenomeSave[] {
   return out;
 }
 
+/** A gene file on disk and its modification time. */
+export interface GeneFileTime {
+  /** File name only. */
+  file: string;
+  /** Modification time, UTC milliseconds. */
+  modifiedAt: number;
+}
+
+/**
+ * Add a save dated by file modification time for each gene file the chat log
+ * has no line for. The chat log reaches disk late and records nothing while
+ * chat logging is off (seen live: a save at 12:41 never appeared), so it
+ * cannot be the only source. Only files modified inside the logged window
+ * (`from`…`to`, from the descriptors) are added: an older file was saved
+ * outside any Player.log there is, and would only pair wrongly.
+ */
+export function withFileTimeSaves(
+  saves: readonly GenomeSave[],
+  files: readonly GeneFileTime[],
+  window: { from: number; to: number },
+): { saves: GenomeSave[]; fromFileTime: Set<string> } {
+  const inChat = new Set(saves.map((s) => s.file));
+  const fromFileTime = new Set<string>();
+  const out = [...saves];
+  for (const f of files) {
+    if (inChat.has(f.file) || f.modifiedAt < window.from || f.modifiedAt > window.to) continue;
+    out.push({ file: f.file, at: f.modifiedAt, character: null });
+    fromFileTime.add(f.file);
+  }
+  return { saves: out, fromFileTime };
+}
+
 /**
  * Pair each save with the last descriptor loaded before it. Consecutive
  * copies of one descriptor (the client logs one per asset it loads) count

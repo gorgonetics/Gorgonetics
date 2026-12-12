@@ -6,6 +6,7 @@ import {
   parseChatLog,
   parseDescriptorBody,
   parsePlayerLog,
+  withFileTimeSaves,
 } from '#lib/utils/appearanceLog.js';
 
 const OWN_BODY =
@@ -170,5 +171,27 @@ describe('pairSaves', () => {
       { genomeBreeds: { 'Genes_A.txt': 'Il' } },
     );
     expect(pair.status).toBe('breed-mismatch');
+  });
+});
+
+describe('withFileTimeSaves', () => {
+  const chat: GenomeSave[] = [{ file: 'Genes_A.txt', at: 1_000, character: 'X' }];
+
+  it('adds gene files the chat log missed, inside the window only', () => {
+    const { saves, fromFileTime } = withFileTimeSaves(
+      chat,
+      [
+        { file: 'Genes_A.txt', modifiedAt: 1_500 },
+        { file: 'Genes_B.txt', modifiedAt: 2_000 },
+        { file: 'Genes_Old.txt', modifiedAt: 10 },
+        { file: 'Genes_Late.txt', modifiedAt: 9_000 },
+      ],
+      { from: 500, to: 5_000 },
+    );
+    expect(saves.map((s) => [s.file, s.at])).toEqual([
+      ['Genes_A.txt', 1_000],
+      ['Genes_B.txt', 2_000],
+    ]);
+    expect([...fromFileTime]).toEqual(['Genes_B.txt']);
   });
 });
