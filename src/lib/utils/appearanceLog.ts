@@ -29,9 +29,25 @@
  * is local minus UTC. The sample logs were all written at offset zero.
  */
 
-/** One horse appearance as the client loaded it. */
-export interface HorseDescriptor {
-  /** Two-letter breed code, e.g. `Kb` — see `HORSE_BREED_ABBREVIATIONS`. */
+/** Species whose descriptors are read, keyed as `normalizeSpecies` names them. */
+export type AppearanceSpecies = 'horse' | 'beewasp';
+
+/**
+ * Descriptor template of each species. Bees and wasps share one genome and,
+ * per the player, one template; only `@FaeBee` has been seen in a log.
+ */
+export const DESCRIPTOR_TEMPLATES: Readonly<Record<AppearanceSpecies, string>> = {
+  horse: 'Horse2',
+  beewasp: 'FaeBee',
+};
+
+/** One animal appearance as the client loaded it. */
+export interface AnimalDescriptor {
+  species: AppearanceSpecies;
+  /**
+   * Horse: two-letter breed code, e.g. `Kb` (see `HORSE_BREED_ABBREVIATIONS`).
+   * Bee/wasp: `''`, the descriptor carries no breed field.
+   */
   breed: string;
   /** Lowercased parameter name to value. Numeric parameters only. */
   params: Record<string, number>;
@@ -42,6 +58,9 @@ export interface HorseDescriptor {
   /** 1-based line in the log. */
   line: number;
 }
+
+/** The horse-only name it had before bees were read. */
+export type HorseDescriptor = AnimalDescriptor;
 
 /** A genome the player saved, from the chat log. */
 export interface GenomeSave {
@@ -68,7 +87,7 @@ export type PairStatus =
 export interface AppearancePair {
   save: GenomeSave;
   /** The candidate descriptor; set for every status except `no-view`. */
-  descriptor: HorseDescriptor | null;
+  descriptor: AnimalDescriptor | null;
   /** `save.at − descriptor.at`, or `null` without a descriptor. */
   gapMs: number | null;
   status: PairStatus;
@@ -81,6 +100,8 @@ export interface PairOptions {
   skewMs?: number;
   /** Breed code of each saved genome, keyed by file name. */
   genomeBreeds?: Record<string, string>;
+  /** Species of each saved genome, keyed by file name: a save pairs only with views of its species. */
+  genomeSpecies?: Record<string, AppearanceSpecies>;
 }
 
 const DEFAULT_MAX_GAP_MS = 15 * 60_000;
@@ -89,7 +110,6 @@ const BURST_MS = 5_000;
 const DAY_S = 86_400;
 const HALF_DAY_S = DAY_S / 2;
 
-const DESCRIPTOR_OPEN = '@Horse2(';
 const BRACKET_TIME = /^\[(\d{2}):(\d{2}):(\d{2})\]/;
 const PLAYER_LOGIN = /Logged in as character .*?Time UTC=(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{2}):(\d{2}):(\d{2})/;
 const CHAT_STAMP = /^(\d{2})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\t/;
@@ -101,10 +121,14 @@ const NUMBER = /^-?\d+(?:\.\d+)?$/;
  * Parse the body of one `@Horse2(...)` descriptor, the text between the
  * parentheses. Accepts both forms the client writes: `key=value, …` for the
  * player's own horse and `Key=Value;…` inside another player's appearance.
- * Nested tack (`saddle=@eq-…(…)`) and non-numeric values are skipped.
- * Returns `null` without a breed.
+ * Nested tack (`saddle=@eq-…(…)`) and non-numeric values (a bee's
+ * `skin=^Mat-Bee3`) are skipped. Bee values are floats and may be negative.
+ * Returns `null` for a horse without a breed; a bee never has one.
  */
-export function parseDescriptorBody(body: string): { breed: string; params: Record<string, number> } | null {
+export function parseDescriptorBody(
+  body: string,
+  species: AppearanceSpecies = 'horse',
+): { breed: string; params: Record<string, number> } | null {
   let breed = '';
   const params: Record<string, number> = {};
   for (const field of splitTopLevel(body)) {
@@ -115,17 +139,18 @@ export function parseDescriptorBody(body: string): { breed: string; params: Reco
     if (name === 'breed') breed = value;
     else if (!name.startsWith('@') && NUMBER.test(value)) params[name] = Number(value);
   }
-  return breed ? { breed, params } : null;
+  if (species === 'horse' && !breed) return null;
+  return { breed, params };
 }
 
 /**
- * Every descriptor of the player's own horses in a `Player.log`, in order.
- * Descriptors embedded in another character's appearance (`Mount=@Horse2(`)
- * are not the player's and are skipped, as is anything before the first
- * login line.
+ * Every descriptor of the player's own animals in a `Player.log`, in order:
+ * horses only unless `species` says otherwise. A descriptor embedded in
+ * another appearance (`Mount=@Horse2(`) is another character's and is
+ * skipped, as is anything before the first login line.
  */
-export function parsePlayerLog(text: string): HorseDescriptor[] {
-  const out: HorseDescriptor[] = [];
+export function parsePlayerLog(text: string, species: readonly AppearanceSpecies[] = ['horse']): AnimalDescriptor[] {
+  const out: AnimalDescriptor[] = [];
   const clock = new BracketClock();
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -140,9 +165,11 @@ export function parsePlayerLog(text: string): HorseDescriptor[] {
     }
     const at = clock.toUtc(seconds);
     if (at === null) continue;
-    for (const body of ownDescriptorBodies(line)) {
-      const parsed = parseDescriptorBody(body);
-      if (parsed) out.push({ ...parsed, key: descriptorKey(parsed), at, line: i + 1 });
+    for (const s of species) {
+      for (const body of ownDescriptorBodies(line, `@${DESCRIPTOR_TEMPLATES[s]}(`)) {
+        const parsed = parseDescriptorBody(body, s);
+        if (parsed) out.push({ species: s, ...parsed, key: descriptorKey(s, parsed), at, line: i + 1 });
+      }
     }
   }
   return out;
@@ -211,18 +238,26 @@ export function withFileTimeSaves(
  * stored without the user confirming them.
  */
 export function pairSaves(
-  descriptors: readonly HorseDescriptor[],
+  descriptors: readonly AnimalDescriptor[],
   saves: readonly GenomeSave[],
   options: PairOptions = {},
 ): AppearancePair[] {
   const maxGapMs = options.maxGapMs ?? DEFAULT_MAX_GAP_MS;
   const skewMs = options.skewMs ?? DEFAULT_SKEW_MS;
   const views = collapseRepeats([...descriptors].sort((a, b) => a.at - b.at));
-  const claimed = new Set<HorseDescriptor>();
+  const viewsOf = new Map<AppearanceSpecies, AnimalDescriptor[]>();
+  for (const v of views) {
+    const list = viewsOf.get(v.species);
+    if (list) list.push(v);
+    else viewsOf.set(v.species, [v]);
+  }
+  const claimed = new Set<AnimalDescriptor>();
   const ordered = [...saves].sort((a, b) => a.at - b.at);
 
   return ordered.map((save) => {
-    const descriptor = lastAtOrBefore(views, save.at + skewMs);
+    const species = options.genomeSpecies?.[save.file];
+    const pool = species ? (viewsOf.get(species) ?? []) : views;
+    const descriptor = lastAtOrBefore(pool, save.at + skewMs);
     if (!descriptor) return { save, descriptor: null, gapMs: null, status: 'no-view' };
     const gapMs = save.at - descriptor.at;
     const breed = options.genomeBreeds?.[save.file];
@@ -257,17 +292,19 @@ class BracketClock {
   }
 }
 
-/** Bodies of the `@Horse2(...)` descriptors on a line that are not another character's mount. */
-function ownDescriptorBodies(line: string): string[] {
+/** Bodies of the `opener` descriptors on a line that are not part of another appearance. */
+function ownDescriptorBodies(line: string, opener: string): string[] {
   const bodies: string[] = [];
   let from = 0;
   for (;;) {
-    const start = line.indexOf(DESCRIPTOR_OPEN, from);
+    const start = line.indexOf(opener, from);
     if (start < 0) return bodies;
-    const open = start + DESCRIPTOR_OPEN.length;
+    const open = start + opener.length;
     const close = matchingParen(line, open);
     if (close < 0) return bodies;
-    if (!line.slice(0, start).endsWith('Mount=')) bodies.push(line.slice(open, close));
+    // `Mount=@Horse2(` and the like: part of another character's appearance.
+    // `Mount=@Horse2(` and the like belong to another character's appearance.
+    if (!line.slice(0, start).endsWith('=')) bodies.push(line.slice(open, close));
     from = close + 1;
   }
 }
@@ -300,11 +337,13 @@ function splitTopLevel(body: string): string[] {
   return fields;
 }
 
-function descriptorKey(d: { breed: string; params: Record<string, number> }): string {
+function descriptorKey(species: AppearanceSpecies, d: { breed: string; params: Record<string, number> }): string {
   const fields = Object.keys(d.params)
     .sort()
     .map((k) => `${k}=${d.params[k]}`);
-  return [`breed=${d.breed}`, ...fields].join(';');
+  // Horse keys keep the form they had before other species were read.
+  const head = species === 'horse' ? [`breed=${d.breed}`] : [`species=${species}`];
+  return [...head, ...fields].join(';');
 }
 
 /**
@@ -312,7 +351,7 @@ function descriptorKey(d: { breed: string; params: Record<string, number> }): st
  * one model load logs a copy per asset. A later reload of the same horse is
  * a new view and is kept, so its time is the one a save is measured from.
  */
-function collapseRepeats(sorted: HorseDescriptor[]): HorseDescriptor[] {
+function collapseRepeats(sorted: AnimalDescriptor[]): AnimalDescriptor[] {
   return sorted.filter((d, i) => {
     const prev = sorted[i - 1];
     return !prev || d.key !== prev.key || d.at - prev.at > BURST_MS;
@@ -320,7 +359,7 @@ function collapseRepeats(sorted: HorseDescriptor[]): HorseDescriptor[] {
 }
 
 /** Last element with `at <= t`, by binary search over a time-sorted list. */
-function lastAtOrBefore(sorted: readonly HorseDescriptor[], t: number): HorseDescriptor | null {
+function lastAtOrBefore(sorted: readonly AnimalDescriptor[], t: number): AnimalDescriptor | null {
   let lo = 0;
   let hi = sorted.length;
   while (lo < hi) {
@@ -333,4 +372,25 @@ function lastAtOrBefore(sorted: readonly HorseDescriptor[], t: number): HorseDes
 
 function basename(path: string): string {
   return path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+}
+
+/**
+ * The distinct looks of one species loaded in the last `windowMs` before
+ * `now`, newest first: the candidates for a manual pair (design §1c). More
+ * than one means another animal (another player's, or a second one of the
+ * player's) loaded too, and the player must say which is theirs.
+ */
+export function recentViews(
+  descriptors: readonly AnimalDescriptor[],
+  species: AppearanceSpecies,
+  now: number,
+  windowMs: number,
+): AnimalDescriptor[] {
+  const latest = new Map<string, AnimalDescriptor>();
+  for (const d of descriptors) {
+    if (d.species !== species || d.at > now + DEFAULT_SKEW_MS || d.at < now - windowMs) continue;
+    const seen = latest.get(d.key);
+    if (!seen || d.at > seen.at) latest.set(d.key, d);
+  }
+  return [...latest.values()].sort((a, b) => b.at - a.at);
 }

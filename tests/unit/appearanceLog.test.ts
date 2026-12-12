@@ -6,6 +6,7 @@ import {
   parseChatLog,
   parseDescriptorBody,
   parsePlayerLog,
+  recentViews,
   withFileTimeSaves,
 } from '#lib/utils/appearanceLog.js';
 
@@ -21,7 +22,7 @@ const ownLoad = (clock: string, body = OWN_BODY) => `[${clock}] Download appeara
 const at = (iso: string) => Date.parse(iso);
 
 function descriptor(key: string, iso: string, breed = 'Kb'): HorseDescriptor {
-  return { breed, params: {}, key, at: at(iso), line: 1 };
+  return { species: 'horse', breed, params: {}, key, at: at(iso), line: 1 };
 }
 
 function save(file: string, iso: string): GenomeSave {
@@ -193,5 +194,48 @@ describe('withFileTimeSaves', () => {
       ['Genes_B.txt', 2_000],
     ]);
     expect([...fromFileTime]).toEqual(['Genes_B.txt']);
+  });
+});
+
+describe('bee descriptors', () => {
+  const BEE =
+    'skin=^Mat-Bee3, bodycolorh=63, bodycolors=1.0500000000000003, scalelookup_antenna=-20, ' +
+    'deformitylookup_leftleg=-15, particlelookup_name=5';
+  const log = [
+    login('10:00:00', '12/12/2026 10:00:00'),
+    `[10:00:05] Download appearance loop @FaeBee(${BEE}) is waiting on Appearance faebee`,
+    `[10:00:06] Download appearance loop @Horse2(${OWN_BODY}) is done`,
+  ].join('\n');
+
+  it('reads bees only when asked, with floats and negatives and no breed', () => {
+    expect(parsePlayerLog(log).map((d) => d.species)).toEqual(['horse']);
+    const [bee] = parsePlayerLog(log, ['beewasp']);
+    expect(bee.species).toBe('beewasp');
+    expect(bee.breed).toBe('');
+    expect(bee.params).toEqual({
+      bodycolorh: 63,
+      bodycolors: 1.0500000000000003,
+      scalelookup_antenna: -20,
+      deformitylookup_leftleg: -15,
+      particlelookup_name: 5,
+    });
+    expect(bee.key.startsWith('species=beewasp;')).toBe(true);
+  });
+
+  it('pairs a save only with views of its own species', () => {
+    const both = parsePlayerLog(log, ['horse', 'beewasp']);
+    const [pair] = pairSaves(both, [save('Genes_Bee.txt', '2026-12-12T10:00:30Z')], {
+      genomeSpecies: { 'Genes_Bee.txt': 'beewasp' },
+    });
+    expect(pair.status).toBe('paired');
+    expect(pair.descriptor?.species).toBe('beewasp');
+  });
+
+  it('lists the distinct recent looks of one species, newest first', () => {
+    const both = parsePlayerLog(log, ['horse', 'beewasp']);
+    const now = at('2026-12-12T10:00:20Z');
+    expect(recentViews(both, 'beewasp', now, 30_000)).toHaveLength(1);
+    expect(recentViews(both, 'beewasp', now, 10_000)).toHaveLength(0);
+    expect(recentViews(both, 'horse', now, 30_000)[0].species).toBe('horse');
   });
 });
