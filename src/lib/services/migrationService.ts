@@ -590,6 +590,41 @@ const MIGRATIONS: Migration[] = [
       ]);
     },
   },
+  {
+    version: 25,
+    description: 'Store appearance observations paired to genomes (appearance study §1a, §1c)',
+    up: async () => {
+      // One row per look the game logged for an animal whose genome is known.
+      // Keyed by the genome's content hash, like `imported_files`, not by pet
+      // id: an observation stays study data when the pet is released or
+      // deleted, and survives a backup restore that renumbers pets.
+      // `status` is 'inferred' (paired by save time) or 'confirmed' (the
+      // player said the animal was on screen). The same look seen again is
+      // one more row: that is the determinism check.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS appearance_observations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content_hash TEXT NOT NULL,
+            species TEXT NOT NULL,
+            breed_code TEXT NOT NULL DEFAULT '',
+            params TEXT NOT NULL,
+            descriptor_key TEXT NOT NULL,
+            viewed_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            source TEXT NOT NULL,
+            gap_ms INTEGER,
+            created_at TEXT NOT NULL,
+            UNIQUE (content_hash, descriptor_key, viewed_at)
+          )`,
+        },
+        {
+          sql: 'CREATE INDEX IF NOT EXISTS idx_appearance_observations_hash ON appearance_observations (content_hash)',
+        },
+        { sql: 'PRAGMA user_version = 25' },
+      ]);
+    },
+  },
 ];
 
 /** Derived from the last migration — no manual bookkeeping needed. */

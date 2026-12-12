@@ -46,6 +46,14 @@
       ]
     },
     {
+      "identifier": "fs:allow-stat",
+      "allow": [
+        { "path": "$HOME/Library/Application Support/unity.Elder Game.Project Gorgon/**" },
+        { "path": "$HOME/AppData/LocalLow/Elder Game/Project Gorgon/**" },
+        { "path": "$HOME/.config/unity3d/Elder Game/Project Gorgon/**" }
+      ]
+    },
+    {
       "identifier": "fs:allow-watch",
       "allow": [
         { "path": "$HOME/Library/Application Support/unity.Elder Game.Project Gorgon/**" },
