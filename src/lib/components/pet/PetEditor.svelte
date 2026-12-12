@@ -6,9 +6,11 @@ import { getAllAttributeDisplayInfo, getAllAttributeNames } from '#lib/services/
 import { allTags as allTagsStore, appState } from '#lib/stores/pets.js';
 import type { AttributeInfo, Gender, Pet } from '#lib/types/index.js';
 import { HORSE_BREEDS } from '#lib/types/index.js';
+import { appearanceSpecies } from '#lib/utils/appearanceCapture.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
 import { updatesFromName } from '#lib/utils/nameAttributes.js';
 import { computePetChanges } from '#lib/utils/petChanges.js';
+import RecordedLook from './RecordedLook.svelte';
 import TagInput from './TagInput.svelte';
 
 interface Props {
@@ -293,6 +295,13 @@ function updateAttribute(attrKey: string, value: string): void {
               {/each}
             </div>
           </section>
+
+          {#if appearanceSpecies(pet.species)}
+            <section class="form-section" data-testid="pet-editor-look">
+              <h3>Recorded look</h3>
+              <RecordedLook {pet} variant="editor" />
+            </section>
+          {/if}
         </div>
       </div>
 
