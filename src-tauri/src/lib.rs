@@ -393,6 +393,35 @@ fn cleanup_backup_on_launch(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(serde::Serialize)]
+struct LogChunk {
+    /// Text read from the start offset to the end of the file (lossy UTF-8).
+    text: String,
+    /// Offset to pass on the next call.
+    next_offset: u64,
+    /// True when the file shrank (the game restarted and rewrote it), so reading began again at 0.
+    reset: bool,
+}
+
+/// Read a text file from a byte offset to its end. The dev Player.log watcher
+/// polls this to tail the game's log without re-reading the whole file.
+#[tauri::command]
+fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(&path).map_err(|e| format!("open {path}: {e}"))?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let (start, reset) = if len < offset { (0, true) } else { (offset, false) };
+    file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let next_offset = start + buf.len() as u64;
+    Ok(LogChunk {
+        text: String::from_utf8_lossy(&buf).into_owned(),
+        next_offset,
+        reset,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -404,7 +433,8 @@ pub fn run() {
             write_zip,
             backup_before_update,
             get_update_backup,
-            cleanup_update_backup
+            cleanup_update_backup,
+            read_log_from
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

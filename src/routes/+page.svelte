@@ -3,6 +3,7 @@ import { onMount } from 'svelte';
 import BreedView from '#lib/components/breeding/BreedView.svelte';
 import CaptureView from '#lib/components/capture/CaptureView.svelte';
 import CommunityTab from '#lib/components/community/CommunityTab.svelte';
+import PlayerLogWatcher from '#lib/components/dev/PlayerLogWatcher.svelte';
 import ReferenceView from '#lib/components/gene/ReferenceView.svelte';
 import SettingsView from '#lib/components/layout/SettingsView.svelte';
 import MyPets from '#lib/components/mypets/MyPets.svelte';
@@ -64,6 +65,10 @@ onMount(async () => {
 		{#key $editingPet.id}
 			<PetEditor pet={$editingPet} onClose={uiActions.closeEditor} onSave={uiActions.closeEditor} />
 		{/key}
+	{/if}
+
+	{#if import.meta.env.DEV}
+		<PlayerLogWatcher />
 	{/if}
 
 	{#if $settingsOpen}
