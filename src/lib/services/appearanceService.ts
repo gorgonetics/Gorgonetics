@@ -116,6 +116,7 @@ export async function readGameLogs(): Promise<LogsResult> {
 // --- storage ---
 
 interface ObservationRow {
+  id: number;
   content_hash: string;
   species: string;
   breed_code: string;
@@ -127,9 +128,13 @@ interface ObservationRow {
   gap_ms: number | null;
 }
 
-export async function listObservations(): Promise<AppearanceObservation[]> {
+/** A stored observation, with its row id (to remove it). */
+export type StoredObservation = AppearanceObservation & { id: number };
+
+export async function listObservations(): Promise<StoredObservation[]> {
   const rows = await getDb().select<ObservationRow[]>('SELECT * FROM appearance_observations');
   return rows.map((r) => ({
+    id: r.id,
     content_hash: r.content_hash,
     species: r.species as AppearanceSpecies,
     breed_code: r.breed_code,
@@ -140,6 +145,18 @@ export async function listObservations(): Promise<AppearanceObservation[]> {
     source: r.source as AppearanceObservation['source'],
     gap_ms: r.gap_ms,
   }));
+}
+
+/** The looks stored for one genome, newest view first. */
+export async function observationsFor(contentHash: string): Promise<StoredObservation[]> {
+  return (await listObservations())
+    .filter((o) => o.content_hash === contentHash)
+    .sort((a, b) => b.viewed_at.localeCompare(a.viewed_at));
+}
+
+/** Remove one stored look (a wrong pairing). */
+export async function deleteObservation(id: number): Promise<void> {
+  await getDb().execute('DELETE FROM appearance_observations WHERE id = $id', { id });
 }
 
 /** Store observations not stored yet. Returns how many were new. */
@@ -231,9 +248,10 @@ export type OnScreenResult =
 /**
  * The player says `pet` is on screen in the stable: pair it with the look
  * logged in the last minute. With `chosenKey`, store that candidate (after
- * a `choose` answer). Stored as confirmed.
+ * a `choose` answer). Stored as confirmed. With `replace`, the pet's other looks
+ * are removed once the new one is stored (correcting a wrong pairing).
  */
-export async function pairOnScreen(pet: Pet, chosenKey?: string): Promise<OnScreenResult> {
+export async function pairOnScreen(pet: Pet, chosenKey?: string, replace = false): Promise<OnScreenResult> {
   const species = appearanceSpecies(pet.species);
   if (!species) return { kind: 'error', reason: 'Only horses, bees and wasps are studied.' };
   const read = await readGameLogs();
@@ -252,6 +270,12 @@ export async function pairOnScreen(pet: Pet, chosenKey?: string): Promise<OnScre
     if (!descriptor) return { kind: 'choose', descriptors: pick.descriptors };
   }
   await recordObservations([toObservation(pet.content_hash, descriptor, 'confirmed', 'manual', null)]);
+  if (replace) {
+    // A correction: the look just confirmed supersedes this pet's others.
+    for (const o of await observationsFor(pet.content_hash)) {
+      if (o.descriptor_key !== descriptor.key) await deleteObservation(o.id);
+    }
+  }
   return { kind: 'stored', descriptor };
 }
 

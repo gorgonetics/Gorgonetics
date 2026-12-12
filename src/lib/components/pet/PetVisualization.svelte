@@ -20,12 +20,14 @@ import { pets as allPets } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
 import type { DialogResult, Pet } from '#lib/types/index.js';
 import { HORSE_BREEDS } from '#lib/types/index.js';
+import { appearanceSpecies } from '#lib/utils/appearanceCapture.js';
 import type { ParsedChromosome } from '#lib/utils/geneAnalysis.js';
 import type { AttributeImpact } from '#lib/utils/geneImpact.js';
 import type { StatsMap } from '#lib/utils/geneStats.js';
 import type { QualityRow } from '#lib/utils/qualityLens.js';
 import { PREVIEW_PET_ID } from '#lib/utils/sharedPet.js';
 import PetImageGallery from './PetImageGallery.svelte';
+import RecordedLook from './RecordedLook.svelte';
 
 interface GeneVisualizerInstance {
   getStatsData(): {
@@ -452,6 +454,9 @@ onDestroy(() => {
                             gene gives its exact figures.
                         </p>
                     {:else}
+                        {#if currentView === "appearance" && pet && pet.id !== PREVIEW_PET_ID && appearanceSpecies(pet.species)}
+                            <RecordedLook {pet} />
+                        {/if}
                         <GeneStatsTable
                             currentStats={stats?.currentStats}
                             currentView={stats?.currentView ?? currentView}
