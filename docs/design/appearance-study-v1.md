@@ -198,33 +198,43 @@ optional there. Run the same checks on bees (§1b) once their reader exists.
 
 One player pairs maybe 30–40 animals; the solver needs hundreds (§5). The
 community catalogue already shares genomes by content hash, and observations
-are keyed by the same hash, so they can travel with it.
+are keyed by the same hash, so they travel on the shared-pet doc itself, not
+in a collection of their own (which would need a second query per page and a
+join on every read).
 
-- **Where.** A separate add-only collection, `/appearances`, one doc per
-  observation, rather than new fields on the shared-pet doc: that doc's rules
-  allow a fixed key set (`hasOnly`), its identity fields bind to the first
-  share, and one animal can have several observations (determinism).
-- **Doc fields.** `contentHash`, `species`, `breedCode`, `params` (map of
-  numbers), `descriptorKey`, `status` (inferred / confirmed), `source`,
-  `viewedDay`, `uploaderUid`, `schemaVersion`, `appVersion`, `uploadedAt`.
-- **Privacy.** `viewed_at` reveals when the player was online; upload only
-  the day (or nothing). No character name: the shared genome already carries
-  what the player chose to share.
-- **Rules.** Validate types and ranges (params: up to ~80 numeric keys,
-  finite; species in {horse, beewasp}; breedCode two letters or empty;
-  status in the two values); require `contentHash` to name an existing shared
-  genome; create only, never update or delete; same App Check and rate rules
-  as other catalogue writes. Emulator tests as for the existing rules.
-- **Upload.** Alongside the existing share and auto-share paths: when a pet
-  is shared, send its observations; when an observation is stored for a pet
-  already shared, send it then; a one-off backfill for pets shared before.
-  Inferred observations are uploaded flagged as inferred, so the solver can
-  weigh or exclude them. Dedupe on `(contentHash, descriptorKey, viewedDay)`.
-- **Download.** The study corpus refresh (`study_corpus`) fetches
-  observations for the cached genomes into a local table, so the solver reads
-  own and community observations the same way.
-- **Open.** Whether to let a player withdraw their observations (the
-  catalogue is add-only today); whether to upload inferred ones at all.
+- **Field.** A new optional `appearance` on `/pets` docs:
+  `{ descriptor: string, status: 'inferred' | 'confirmed' }`. `descriptor`
+  is the canonical descriptor key (`breed=Kb;coatcolorh=…`, or
+  `species=beewasp;…`), the same string stored locally as `descriptor_key`;
+  the reader parses it back to numbers. A string, not a map of ~80 numbers:
+  rules can bound it cheaply (`size() <= 4096`, a pattern of `name=number`
+  pairs), where validating each key of a map would eat into the rule's
+  1000-expression budget that `isValidTagList` already strains.
+- **Writes.** No new write shape. A pet shared after its look is recorded
+  carries `appearance` in its first-share doc. A look recorded for a pet
+  already shared goes out as a correction doc (the existing append-only
+  path: auto-ID, `contentHash`, identity fields equal to the first share),
+  repeating the latest metadata plus `appearance`. Rules change only by
+  adding `appearance` to the `hasOnly` list and validating it when present.
+  Emulator tests for both shapes.
+- **Reads.** Unchanged: a hash resolves to its latest entry by `uploadedAt`,
+  so the look arrives with the metadata, no join. The study corpus refresh
+  (`study_corpus`) stores it next to the cached genome.
+- **One look per hash.** Latest-wins keeps one look per genome, which is
+  enough if Phase 0 check 2 (determinism) holds. A confirmed look should not
+  be replaced by an inferred one: the uploader skips sending an inferred look
+  for a hash whose latest entry already has a confirmed one. A later
+  correction that omits `appearance` (say, fixed attributes from an older app
+  version) would hide it; the reader therefore takes the latest entry that
+  has an `appearance`, not just the latest entry.
+- **Upload.** With share and auto-share; when a look is stored for a pet
+  already shared, send a correction then; a one-off backfill for pets shared
+  before.
+- **Privacy.** No view time at all: the field holds only the look and its
+  status. No character name beyond what the shared pet already carries.
+- **Open.** Whether to upload inferred looks at all; whether a correction
+  should carry forward the previous `appearance` automatically (simplest for
+  readers) or rely on the "latest with appearance" read rule.
 
 ## 5. Risks
 
