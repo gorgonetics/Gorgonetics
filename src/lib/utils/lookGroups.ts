@@ -73,11 +73,10 @@ export function formatLookValue(v: number): string {
 }
 
 /**
- * How to read logged colour channels as HSV, for a preview swatch. The
- * game's ranges are NOT known: these are guesses to check against animals
- * in game. Horse channels recorded so far never exceed 100 (`'100'`); the
- * one bee seen has hue 241 and saturation/value near 1 (`'deg'`: hue in
- * degrees, the others as fractions). `'255'` is the byte range.
+ * How to read logged colour channels as HSV, for a preview swatch. Checked
+ * by eye against animals in game (2026-12-12): horses match 0–255 (`'255'`),
+ * though recorded values never exceed 100; bees match hue in degrees with
+ * saturation/value as fractions (`'deg'`). `'100'` stays as an alternative.
  */
 export type ColourScale = '100' | '255' | 'deg';
 
@@ -88,7 +87,7 @@ export const COLOUR_SCALES: { id: ColourScale; label: string }[] = [
 ];
 
 export function defaultColourScale(species: string): ColourScale {
-  return species === 'beewasp' ? 'deg' : '100';
+  return species === 'beewasp' ? 'deg' : '255';
 }
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
