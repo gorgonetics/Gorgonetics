@@ -382,9 +382,12 @@ export async function watchGameFolder(
       baseDir: BaseDirectory.Home,
       delayMs: options?.debounceMs ?? 500,
     });
-  } catch {
+  } catch (err) {
     // Folder doesn't exist or isn't watchable — caller treats null as
     // "nothing to watch right now". A later path change re-arms.
+    // Logged because the same path hides a missing `watch` feature on
+    // tauri-plugin-fs, which silently disabled live import before.
+    console.warn('game folder watch unavailable:', err);
     return null;
   }
 

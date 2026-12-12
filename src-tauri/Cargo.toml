@@ -37,7 +37,7 @@ tauri = { version = "2.12.1", features = ["protocol-asset"] }
 tauri-plugin-log = "2"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
+tauri-plugin-fs = { version = "2", features = ["watch"] }
 # Used by the db_execute_transaction command to access sqlx's transaction
 # API directly — tauri-plugin-sql exposes only per-statement execute(),
 # so multi-statement atomicity needs a custom command (see issue #153).
