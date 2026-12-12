@@ -112,8 +112,8 @@ descriptor reader and per-species key; pairing (§1a, §1c) is unchanged.
 Since a saved animal cannot be saved again, an imported animal gets its
 descriptor by a confirmed manual pair (the user's proposal):
 
-1. The app lists imported animals with no appearance yet, stabled first, and
-   names the next one.
+1. The app lists **stabled** animals with no appearance yet and names the next
+   one. Only stabled animals: the player cannot view any other in game.
 2. The player views it in the stable and clicks "It's on screen". The app pairs
    the latest descriptor of that species to the pet, stored as **confirmed**.
 3. Refuse the pair when the latest descriptor is older than ~30 s, its breed
