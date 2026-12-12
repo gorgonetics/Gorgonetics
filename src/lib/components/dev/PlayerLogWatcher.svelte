@@ -27,7 +27,8 @@ interface Tail {
   text: string;
 }
 
-let open = $state(true);
+// Starts collapsed to a small tab: expanded, it covers the controls under it.
+let open = $state(false);
 let running = $state(false);
 let status = $state('idle');
 let gameDir = '';
