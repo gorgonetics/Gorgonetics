@@ -48,6 +48,9 @@ tokio = { version = "1", features = ["sync"] }
 # images are already-compressed PNG/JPEG, so deflate buys nothing and we skip
 # the flate2 dependency.
 zip = { version = "9", default-features = false }
+# capture_game_window: one-click screenshot of the game window into a pet's
+# gallery (appearance study, design §1c).
+xcap = "0.10"
 
 [target."cfg(not(any(target_os = \"android\", target_os = \"ios\")))".dependencies]
 tauri-plugin-updater = "2"

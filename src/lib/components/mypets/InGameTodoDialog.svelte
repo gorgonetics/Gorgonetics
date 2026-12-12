@@ -12,7 +12,7 @@
  *   open the pet to enter them.
  */
 import { pairOnScreen } from '#lib/services/appearanceService.js';
-import { observed, refreshObserved } from '#lib/stores/appearance.js';
+import { observed, refreshObserved, screenshotOnRecord, screenshotPet } from '#lib/stores/appearance.js';
 import { pets } from '#lib/stores/pets.js';
 import { uiActions } from '#lib/stores/ui.js';
 import type { Pet } from '#lib/types/index.js';
@@ -39,9 +39,12 @@ let choices = $state<Record<number, AnimalDescriptor[]>>({});
 async function onScreen(pet: Pet, chosenKey?: string): Promise<void> {
   busyId = pet.id;
   try {
+    // The animal is on screen now; after a "which one" answer it may not be.
+    const shot = !chosenKey && $screenshotOnRecord ? await screenshotPet(pet.id) : null;
     const result = await pairOnScreen(pet, chosenKey);
     if (result.kind === 'stored') {
-      outcome = { ...outcome, [pet.id]: { ok: true, text: 'Look recorded.' } };
+      const text = shot ? `Look recorded. ${shot.text}` : 'Look recorded.';
+      outcome = { ...outcome, [pet.id]: { ok: !shot || shot.ok, text } };
       choices = { ...choices, [pet.id]: [] };
       await refreshObserved();
     } else if (result.kind === 'choose') {
@@ -110,6 +113,10 @@ function openPet(pet: Pet): void {
         <p class="ig-muted">
           Open the animal in your stable so it is on screen, then press <b>On screen now</b> within a minute.
         </p>
+        <label class="ig-check">
+          <input type="checkbox" bind:checked={$screenshotOnRecord} />
+          Also screenshot the game into the pet's gallery
+        </label>
         {#if lookQueue.length === 0}
           <p class="ig-muted">Every stabled horse, bee and wasp has a recorded look.</p>
         {:else}
@@ -195,6 +202,15 @@ function openPet(pet: Pet): void {
   .ig-section p {
     margin: 0 0 var(--space-sm);
     font-size: 13px;
+  }
+
+  .ig-check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    margin-bottom: var(--space-sm);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   .ig-muted {

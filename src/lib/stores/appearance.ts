@@ -29,3 +29,27 @@ export async function captureAfterImport(): Promise<void> {
   }
   await refreshObserved();
 }
+
+const SHOT_KEY = 'appearance.screenshotOnRecord';
+
+/** Whether "On screen now" also screenshots the game window. Remembered locally. */
+export const screenshotOnRecord: Writable<boolean> = writable(
+  typeof localStorage === 'undefined' ? true : localStorage.getItem(SHOT_KEY) !== 'false',
+);
+screenshotOnRecord.subscribe((v) => {
+  if (typeof localStorage !== 'undefined') localStorage.setItem(SHOT_KEY, String(v));
+});
+
+/**
+ * Screenshot the game window into the pet's gallery. Returns a line for the
+ * player; never throws, so a failed screenshot does not block the look.
+ */
+export async function screenshotPet(petId: number): Promise<{ ok: boolean; text: string }> {
+  try {
+    const { captureGameScreenshot } = await import('#lib/services/imageService.js');
+    await captureGameScreenshot(petId);
+    return { ok: true, text: 'Screenshot added to the gallery.' };
+  } catch (err) {
+    return { ok: false, text: `Screenshot failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}

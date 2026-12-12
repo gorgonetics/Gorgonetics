@@ -9,14 +9,14 @@
  * folded) and in the pet editor (`variant="editor"`, values open, the
  * editor's own section heading).
  */
-import { Check, CircleHelp, Eye, RefreshCw, Trash2 } from '@lucide/svelte';
+import { Camera, Check, CircleHelp, Eye, RefreshCw, Trash2 } from '@lucide/svelte';
 import {
   deleteObservation,
   observationsFor,
   pairOnScreen,
   type StoredObservation,
 } from '#lib/services/appearanceService.js';
-import { refreshObserved } from '#lib/stores/appearance.js';
+import { refreshObserved, screenshotOnRecord, screenshotPet } from '#lib/stores/appearance.js';
 import type { Pet } from '#lib/types/index.js';
 import type { AnimalDescriptor } from '#lib/utils/appearanceLog.js';
 import { isTauri } from '#lib/utils/environment.js';
@@ -41,6 +41,7 @@ let looks = $state<StoredObservation[]>([]);
 let loaded = $state(false);
 let open = $state<Record<number, boolean>>({});
 let confirmRemove = $state<number | null>(null);
+let shotMessage = $state<{ ok: boolean; text: string } | null>(null);
 let busy = $state(false);
 let recording = $state(false);
 let message = $state<{ ok: boolean; text: string } | null>(null);
@@ -72,6 +73,12 @@ function isOpen(id: number): boolean {
   return open[id] ?? variant === 'editor';
 }
 
+async function screenshot(): Promise<void> {
+  busy = true;
+  shotMessage = await screenshotPet(pet.id);
+  busy = false;
+}
+
 async function remove(id: number): Promise<void> {
   busy = true;
   try {
@@ -89,6 +96,8 @@ async function record(chosenKey?: string): Promise<void> {
   busy = true;
   message = null;
   try {
+    // The animal is on screen now; after a "which one" answer it may not be.
+    if (!chosenKey && $screenshotOnRecord) shotMessage = await screenshotPet(pet.id);
     const hadLook = looks.length > 0;
     const result = await pairOnScreen(pet, chosenKey, true);
     if (result.kind === 'stored') {
@@ -257,6 +266,10 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
             disabled={busy}
             onclick={() => record()}
           >{busy ? 'Reading log…' : 'On screen now'}</button>
+          <label class="rl-check">
+            <input type="checkbox" bind:checked={$screenshotOnRecord} />
+            Also screenshot the game
+          </label>
           {#if looks.length > 0}
             <button type="button" class="btn btn-secondary rl-record-btn" onclick={() => { recording = false; choices = []; message = null; }}>Cancel</button>
           {/if}
@@ -269,12 +282,20 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
         {/each}
       </div>
     {:else}
-      <button type="button" class="rl-btn rl-rerecord" data-testid="recorded-look-rerecord" onclick={() => { recording = true; }}>
-        <RefreshCw size={12} /> Record again
-      </button>
+      <div class="rl-row">
+        <button type="button" class="rl-btn rl-rerecord" data-testid="recorded-look-rerecord" onclick={() => { recording = true; }}>
+          <RefreshCw size={12} /> Record again
+        </button>
+        <button type="button" class="rl-btn" data-testid="recorded-look-screenshot" disabled={busy} onclick={screenshot}>
+          <Camera size={12} /> Screenshot game
+        </button>
+      </div>
     {/if}
   {/if}
 
+  {#if shotMessage}
+    <p class="rl-msg" class:ok={shotMessage.ok} role="status">{shotMessage.text}</p>
+  {/if}
   {#if message}
     <p class="rl-msg" class:ok={message.ok} role="status">{message.text}</p>
   {/if}
@@ -576,6 +597,14 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
 
   .rl-record-btn {
     font-size: 12px;
+  }
+
+  .rl-check {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2xs);
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .rl-choice {

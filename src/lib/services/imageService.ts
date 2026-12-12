@@ -64,41 +64,44 @@ export async function uploadImage(petId: number, sourcePath: string): Promise<Pe
     const relativePath = `${relativeDir}/${filename}`;
     await writeFile(relativePath, fileData, { baseDir: BaseDirectory.AppData });
 
-    // Insert DB record — new images append after existing ones
-    const db = getDb();
-    const originalName = getBasename(sourcePath);
-    const ts = now();
-    const [{ next: nextOrder }] = await db.select<{ next: number }[]>(
-      'SELECT IFNULL(MAX(sort_order), -1) + 1 AS next FROM pet_images WHERE pet_id = $pet_id',
-      { pet_id: petId },
-    );
-    const result = await db.execute(
-      `INSERT INTO pet_images (pet_id, filename, original_name, caption, tags, created_at, sort_order)
-       VALUES ($pet_id, $filename, $original_name, $caption, $tags, $created_at, $sort_order)`,
-      {
-        pet_id: petId,
-        filename,
-        original_name: originalName,
-        caption: '',
-        tags: '[]',
-        created_at: ts,
-        sort_order: nextOrder,
-      },
-    );
+    return insertImageRecord(petId, filename, getBasename(sourcePath));
+  }
 
-    return {
-      id: result.lastInsertId,
+  throw new Error('Image upload not available outside Tauri');
+}
+
+/** Record an image already written to `images/{petId}/{filename}`, after the pet's others. */
+async function insertImageRecord(petId: number, filename: string, originalName: string): Promise<PetImage> {
+  const db = getDb();
+  const ts = now();
+  const [{ next: nextOrder }] = await db.select<{ next: number }[]>(
+    'SELECT IFNULL(MAX(sort_order), -1) + 1 AS next FROM pet_images WHERE pet_id = $pet_id',
+    { pet_id: petId },
+  );
+  const result = await db.execute(
+    `INSERT INTO pet_images (pet_id, filename, original_name, caption, tags, created_at, sort_order)
+       VALUES ($pet_id, $filename, $original_name, $caption, $tags, $created_at, $sort_order)`,
+    {
       pet_id: petId,
       filename,
       original_name: originalName,
       caption: '',
-      tags: [],
+      tags: '[]',
       created_at: ts,
-      url: await getImageUrl(petId, filename),
-    };
-  }
+      sort_order: nextOrder,
+    },
+  );
 
-  throw new Error('Image upload not available outside Tauri');
+  return {
+    id: result.lastInsertId,
+    pet_id: petId,
+    filename,
+    original_name: originalName,
+    caption: '',
+    tags: [],
+    created_at: ts,
+    url: await getImageUrl(petId, filename),
+  };
 }
 
 /**
@@ -232,4 +235,16 @@ export async function getTotalImageCount(): Promise<number> {
  */
 export function reorderImages(orderedIds: number[]): Promise<void> {
   return reorderRows('pet_images', orderedIds);
+}
+
+/**
+ * Screenshot the game window straight into a pet's gallery (desktop only).
+ * Returns the new image and the title of the window captured.
+ */
+export async function captureGameScreenshot(petId: number): Promise<{ image: PetImage; window: string }> {
+  if (!isTauri()) throw new Error('Screenshots need the desktop app.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  const shot = await invoke<{ filename: string; window: string }>('capture_game_window', { petId });
+  const image = await insertImageRecord(petId, shot.filename, `Game screenshot ${new Date().toLocaleString()}`);
+  return { image, window: shot.window };
 }
