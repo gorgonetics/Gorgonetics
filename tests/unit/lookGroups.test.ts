@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatLookValue, groupLook } from '#lib/utils/lookGroups.js';
+import { colourSwatch, formatLookValue, groupLook } from '#lib/utils/lookGroups.js';
 
 describe('groupLook', () => {
   it('groups by name shape only', () => {
@@ -38,5 +38,51 @@ describe('groupLook', () => {
   it('formats floats compactly', () => {
     expect(formatLookValue(1.0512345)).toBe('1.051');
     expect(formatLookValue(-15)).toBe('-15');
+  });
+});
+
+describe('colourSwatch', () => {
+  it('reads channels on the chosen scale', () => {
+    expect(
+      colourSwatch(
+        [
+          ['h', 0],
+          ['s', 100],
+          ['v', 100],
+        ],
+        '100',
+      ),
+    ).toBe('rgb(255, 0, 0)');
+    expect(
+      colourSwatch(
+        [
+          ['h', 85],
+          ['s', 255],
+          ['v', 255],
+        ],
+        '255',
+      ),
+    ).toBe('rgb(0, 255, 0)');
+    expect(
+      colourSwatch(
+        [
+          ['h', 240],
+          ['s', 1],
+          ['v', 1],
+        ],
+        'deg',
+      ),
+    ).toBe('rgb(0, 0, 255)');
+    expect(
+      colourSwatch(
+        [
+          ['h', 0],
+          ['s', 0],
+          ['b', 50],
+        ],
+        '100',
+      ),
+    ).toBe('rgb(128, 128, 128)');
+    expect(colourSwatch([['s', 1]], '100')).toBeNull();
   });
 });

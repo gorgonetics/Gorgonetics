@@ -20,7 +20,15 @@ import { refreshObserved } from '#lib/stores/appearance.js';
 import type { Pet } from '#lib/types/index.js';
 import type { AnimalDescriptor } from '#lib/utils/appearanceLog.js';
 import { isTauri } from '#lib/utils/environment.js';
-import { formatLookValue, groupLook, type LookValue } from '#lib/utils/lookGroups.js';
+import {
+  COLOUR_SCALES,
+  type ColourScale,
+  colourSwatch,
+  defaultColourScale,
+  formatLookValue,
+  groupLook,
+  type LookValue,
+} from '#lib/utils/lookGroups.js';
 
 interface Props {
   pet: Pet;
@@ -37,6 +45,12 @@ let busy = $state(false);
 let recording = $state(false);
 let message = $state<{ ok: boolean; text: string } | null>(null);
 let choices = $state<AnimalDescriptor[]>([]);
+/** How colour channels are read for the swatches: a guess, switchable per look. */
+let scales = $state<Record<number, ColourScale>>({});
+
+function scaleOf(look: StoredObservation): ColourScale {
+  return scales[look.id] ?? defaultColourScale(look.species);
+}
 
 const canRecord = $derived(isTauri() && pet.stabled && !pet.wild);
 
@@ -170,10 +184,23 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
         <div class="rl-body">
           {#if groups.colours.length > 0}
             <div class="rl-group">
-              <span class="rl-group-title">Colour</span>
+              <div class="rl-group-head">
+                <span class="rl-group-title">Colour</span>
+                <span class="rl-scale" title="The game's colour ranges are not known yet: pick the reading that matches the animal in game">
+                  {#each COLOUR_SCALES as s (s.id)}
+                    <button
+                      type="button"
+                      class:active={scaleOf(look) === s.id}
+                      onclick={() => { scales = { ...scales, [look.id]: s.id }; }}
+                    >{s.label}</button>
+                  {/each}
+                </span>
+              </div>
               <div class="rl-colours">
                 {#each groups.colours as c (c.key)}
+                  {@const swatch = colourSwatch(c.channels, scaleOf(look))}
                   <div class="rl-colour" title={c.key}>
+                    <span class="rl-swatch" class:none={!swatch} style:background={swatch}></span>
                     <span class="rl-num-label">{c.label}</span>
                     {#each c.channels as [ch, v] (ch)}
                       <span class="rl-chan"><i>{ch}</i>{formatLookValue(v)}</span>
@@ -404,9 +431,49 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
 
   .rl-colour {
     display: grid;
-    grid-template-columns: 64px repeat(3, minmax(0, 1fr));
+    grid-template-columns: 16px 56px repeat(3, minmax(0, 1fr));
     gap: var(--space-xs);
     align-items: baseline;
+  }
+
+  .rl-swatch {
+    width: 16px;
+    height: 16px;
+    align-self: center;
+    border-radius: 4px;
+    border: 1px solid var(--border-primary);
+  }
+
+  .rl-swatch.none {
+    background: repeating-linear-gradient(45deg, transparent 0 3px, var(--border-primary) 3px 4px);
+  }
+
+  .rl-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-sm);
+  }
+
+  .rl-scale {
+    display: inline-flex;
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .rl-scale button {
+    padding: 0 var(--space-xs);
+    border: none;
+    background: none;
+    color: var(--text-tertiary);
+    font-size: 10px;
+    cursor: pointer;
+  }
+
+  .rl-scale button.active {
+    background: var(--accent-soft);
+    color: var(--text-primary);
   }
 
   .rl-chan {
