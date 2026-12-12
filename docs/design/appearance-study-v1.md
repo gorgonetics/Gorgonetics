@@ -229,14 +229,18 @@ join on every read).
 - **Privacy.** No view time at all: the field holds only the look and its
   status. No character name beyond what the shared pet already carries.
 - **Open: encoding of `appearance`** (undecided, 2026-12-12).
-  - *Descriptor string*: rules check only length (`size() <= 4096`) and a
-    `name=number;…` pattern, cheap against the rule's 1000-expression budget
-    that `isValidTagList` already strains; the app parses it back. Cannot be
-    queried by one component in Firestore (the solver reads whole looks anyway).
-  - *Map of numbers*: readable in the console and queryable per component;
-    rules check only that it is a map of bounded size, not each key or value
-    type (per-key checks would cost ~80 expressions), so the reader must
-    validate the values.
+  - *Descriptor string*: compact; rules check length (`size() <= 4096`) and a
+    `name=number;…` pattern; the app parses it back. Not readable or
+    queryable per component in Firestore (the solver reads whole looks anyway).
+  - *Map of numbers*: readable in the console and queryable per component.
+    Rules have no loops, so checking every value means one written-out check
+    per key (~80 for horses, a different set for bees), or checking only that
+    it is a bounded map and validating values in the reader.
+  - The 1000-expressions-per-request limit is not a reason to prefer either.
+    Commit 0d0c5f2 blamed it for denied corrections, but a rough count of the
+    `/pets` create rule then (30 unrolled tag checks, evaluated twice) comes
+    to well under 1000, so that diagnosis is doubtful. An emulator test with
+    a full horse map would settle it before choosing.
 - **Open.** Whether to upload inferred looks at all; whether a correction
   should carry forward the previous `appearance` automatically (simplest for
   readers) or rely on the "latest with appearance" read rule.
