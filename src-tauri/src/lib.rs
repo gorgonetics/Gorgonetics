@@ -422,6 +422,34 @@ fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
     })
 }
 
+#[derive(serde::Serialize)]
+struct FileTime {
+    name: String,
+    /// Modification time, UTC milliseconds since the epoch.
+    modified_ms: u64,
+}
+
+/// Names and modification times of the `Genes_*.txt` files in a folder: the
+/// save time of each genome when the chat log has no line for it.
+#[tauri::command]
+fn list_genome_saves(dir: String) -> Result<Vec<FileTime>, String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| format!("read {dir}: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("Genes_") && name.ends_with(".txt")) {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        let modified_ms = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis() as u64;
+        out.push(FileTime { name, modified_ms });
+    }
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -434,7 +462,8 @@ pub fn run() {
             backup_before_update,
             get_update_backup,
             cleanup_update_backup,
-            read_log_from
+            read_log_from,
+            list_genome_saves
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

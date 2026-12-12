@@ -38,12 +38,12 @@ let descriptors = $state<HorseDescriptor[]>([]);
 let pairs = $state<AppearancePair[]>([]);
 let timer: ReturnType<typeof setInterval> | null = null;
 
-let petByName = $derived(new Map($pets.map((p: Pet) => [p.name.trim().toLowerCase(), p])));
+let petByName = $derived(new Map($pets.map((p: Pet) => [p.name.replace(/\s+/g, '').toLowerCase(), p])));
 
-/** `Genes_KbF123.txt` → the pet saved under that name, if imported. */
+/** `Genes_KbM0304.txt` → the pet whose name, spaces removed, is the file stem (`Kb M 0 304`). */
 function petForFile(file: string): Pet | undefined {
   const stem = file.replace(/^Genes_/, '').replace(/\.txt$/i, '');
-  return petByName.get(stem.toLowerCase());
+  return petByName.get(stem.replace(/\s+/g, '').toLowerCase());
 }
 
 function breedCode(p: Pet | undefined): string | undefined {
@@ -77,9 +77,41 @@ async function readMore(t: Tail): Promise<boolean> {
   return c.reset || c.text.length > 0;
 }
 
+/** Genes_*.txt modification times, the fallback save time. */
+let fileTimes: { name: string; modified_ms: number }[] = [];
+let fileTimesKey = '';
+/** Files whose save time came from the file, not the chat log. */
+let fromFileTime = $state(new Set<string>());
+
+async function readFileTimes(): Promise<boolean> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const { join } = await import('@tauri-apps/api/path');
+  const list = await invoke<{ name: string; modified_ms: number }[]>('list_genome_saves', {
+    dir: await join(gameDir, 'Reports'),
+  });
+  const key = list.map((f) => `${f.name}@${f.modified_ms}`).join('|');
+  if (key === fileTimesKey) return false;
+  fileTimes = list;
+  fileTimesKey = key;
+  return true;
+}
+
 function recompute() {
   descriptors = parsePlayerLog(player.text);
   const saves = parseChatLog(chat.text);
+  // The chat log reaches disk late and misses saves made while it is not
+  // logging, so a gene file saved since this Player.log's first horse view
+  // with no chat line is dated by its modification time instead.
+  const since = descriptors.length ? descriptors[0].at - 60_000 : Number.POSITIVE_INFINITY;
+  const inChat = new Set(saves.map((s) => s.file));
+  const byFile = new Set<string>();
+  for (const f of fileTimes) {
+    if (f.modified_ms >= since && !inChat.has(f.name)) {
+      saves.push({ file: f.name, at: f.modified_ms, character: null });
+      byFile.add(f.name);
+    }
+  }
+  fromFileTime = byFile;
   const genomeBreeds: Record<string, string> = {};
   for (const s of saves) {
     const code = breedCode(petForFile(s.file));
@@ -104,6 +136,7 @@ async function poll() {
     } catch {
       // Today's chat log may not exist yet.
     }
+    changed = (await readFileTimes()) || changed;
     sizes = { player: player.offset, chat: chat.offset };
     if (changed) recompute();
     status = `watching · ${new Date().toLocaleTimeString()}`;
@@ -167,7 +200,9 @@ onDestroy(stop);
         {@const pet = petForFile(p.save.file)}
         <details class="plw-item" open={p === pairs[0]}>
           <summary>
-            <b>{p.save.file}</b> <span class="muted">saved {time(p.save.at)}</span>
+            <b>{p.save.file}</b> <span class="muted"
+              >saved {time(p.save.at)} ({fromFileTime.has(p.save.file) ? 'file time' : 'chat log'})</span
+            >
             <span class={p.status === 'paired' ? 'ok' : 'bad'}>{p.status}</span>
             {#if p.gapMs !== null}<span class="muted">gap {Math.round(p.gapMs / 1000)}s</span>{/if}
             {#if pet}
