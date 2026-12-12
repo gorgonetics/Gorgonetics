@@ -182,10 +182,11 @@ optional there. Run the same checks on bees (§1b) once their reader exists.
 
 ## 4. Phases after feasibility
 
-1. **Capture** — read `Player.log` (and the chat log, if present) next to
-   the gene-file import; pair by time (§1a); store in a new `appearance`
-   table (new migration) with the pairing marked inferred or confirmed. Show
-   unpaired descriptors in a picker for manual pairing.
+1. **Capture** — built on `feat/appearance-capture`: migration v25 adds
+   `appearance_observations` (keyed by genome content hash); each import pairs
+   fresh saves by time (§1a, inferred); the "To do in game" dialog pairs
+   stabled animals on screen (§1c, confirmed). Windows only for now.
+1b. **Community sharing** — see §4a. Needed before the solver has enough data.
 2. **Solver** — generalise `attributeStudy.ts` slots from a declared
    `(gene, attribute, sign)` to `(gene, parameter)` with sign unknown, limited
    by the category prior. The difference method carries over unchanged if
@@ -193,11 +194,44 @@ optional there. Run the same checks on bees (§1b) once their reader exists.
 3. **Use** — show a horse's appearance profile; in the breeding assistant,
    predict offspring traits ("chance of horn").
 
+## 4a. Sharing observations with the community
+
+One player pairs maybe 30–40 animals; the solver needs hundreds (§5). The
+community catalogue already shares genomes by content hash, and observations
+are keyed by the same hash, so they can travel with it.
+
+- **Where.** A separate add-only collection, `/appearances`, one doc per
+  observation, rather than new fields on the shared-pet doc: that doc's rules
+  allow a fixed key set (`hasOnly`), its identity fields bind to the first
+  share, and one animal can have several observations (determinism).
+- **Doc fields.** `contentHash`, `species`, `breedCode`, `params` (map of
+  numbers), `descriptorKey`, `status` (inferred / confirmed), `source`,
+  `viewedDay`, `uploaderUid`, `schemaVersion`, `appVersion`, `uploadedAt`.
+- **Privacy.** `viewed_at` reveals when the player was online; upload only
+  the day (or nothing). No character name: the shared genome already carries
+  what the player chose to share.
+- **Rules.** Validate types and ranges (params: up to ~80 numeric keys,
+  finite; species in {horse, beewasp}; breedCode two letters or empty;
+  status in the two values); require `contentHash` to name an existing shared
+  genome; create only, never update or delete; same App Check and rate rules
+  as other catalogue writes. Emulator tests as for the existing rules.
+- **Upload.** Alongside the existing share and auto-share paths: when a pet
+  is shared, send its observations; when an observation is stored for a pet
+  already shared, send it then; a one-off backfill for pets shared before.
+  Inferred observations are uploaded flagged as inferred, so the solver can
+  weigh or exclude them. Dedupe on `(contentHash, descriptorKey, viewedDay)`.
+- **Download.** The study corpus refresh (`study_corpus`) fetches
+  observations for the cached genomes into a local table, so the solver reads
+  own and community observations the same way.
+- **Open.** Whether to let a player withdraw their observations (the
+  catalogue is add-only today); whether to upload inferred ones at all.
+
 ## 5. Risks
 
 - **Corpus size.** The attribute solver needed hundreds of horses for good
   coverage. One player pairs maybe 30–40. A full per-gene solve likely needs
-  descriptors shared through the community catalogue — a sharing-schema change.
+  descriptors shared through the community catalogue — a sharing-schema change
+  (§4a).
 - **Non-additive parameters.** Hue values, codes and `rand_*` fields may come
   from selection, not sums. Those need a categorical model, not the integer one.
 - **Pairing errors** poison the corpus as mis-recorded attributes did; the
