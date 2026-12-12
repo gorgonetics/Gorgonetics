@@ -192,7 +192,7 @@ onDestroy(stop);
       {:else}
         <button onclick={start}>Start</button>
       {/if}
-      <span class="muted">Player.log {(sizes.player / 1024).toFixed(0)} KB · {chatName} {(sizes.chat / 1024).toFixed(0)} KB</span>
+      <span class="muted">Player.log {(sizes.player / 1024).toFixed(0)} KB · {chatName} {(sizes.chat / 1024).toFixed(0)} KB · {$pets.length} pets loaded</span>
     </div>
     <div class="plw-body">
       <h4>Genome saves → paired appearance ({pairs.length})</h4>
