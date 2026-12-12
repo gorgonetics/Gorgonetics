@@ -97,8 +97,25 @@ async function readFileTimes(): Promise<boolean> {
   return true;
 }
 
+/** Bee and wasp descriptors, raw: not parsed yet, shown so their shape can be checked (§1b). */
+let insects = $state<{ time: string; template: string; body: string }[]>([]);
+const INSECT = /^\[(\d{2}:\d{2}:\d{2})\] Download appearance loop @(\w*(?:Bee|Wasp)\w*)\((.*?)\) is /gim;
+
+function scanInsects(text: string) {
+  const seen = new Set<string>();
+  const out: { time: string; template: string; body: string }[] = [];
+  for (const m of text.matchAll(INSECT)) {
+    const key = `${m[2]}(${m[3]})`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ time: m[1], template: m[2], body: m[3] });
+  }
+  insects = out.reverse();
+}
+
 function recompute() {
   descriptors = parsePlayerLog(player.text);
+  scanInsects(player.text);
   // Live: anything saved since this Player.log's first horse view counts.
   const from = descriptors.length ? descriptors[0].at - 60_000 : Number.POSITIVE_INFINITY;
   const merged = withFileTimeSaves(
@@ -220,6 +237,16 @@ onDestroy(stop);
         <p class="muted">No genome saves in today's chat log yet. View a horse, then Genes → Save.</p>
       {/each}
 
+      <h4>Bee / wasp descriptors, raw ({insects.length})</h4>
+      {#each insects as d (d.template + d.body)}
+        <details class="plw-item">
+          <summary>{d.time} · <b>{d.template}</b></summary>
+          <div class="plw-raw">{d.body}</div>
+        </details>
+      {:else}
+        <p class="muted">None yet. Summon or view a bee or wasp.</p>
+      {/each}
+
       <h4>Horse views in Player.log ({views.length})</h4>
       {#each views as d (d.line)}
         <details class="plw-item">
@@ -301,6 +328,10 @@ onDestroy(stop);
     gap: var(--space-2xs) var(--space-md);
     padding: var(--space-2xs) 0 var(--space-2xs) var(--space-lg);
     font-family: monospace;
+  }
+  .plw-raw {
+    font-family: monospace;
+    word-break: break-all;
   }
   .ok {
     color: #1a7f37;
