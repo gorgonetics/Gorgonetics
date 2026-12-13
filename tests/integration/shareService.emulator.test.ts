@@ -610,10 +610,7 @@ describe('firestore.rules — the look on /pets', () => {
   });
 
   it.each([
-    ['an unknown parameter', { params: { ...HORSE_PARAMS, wings: 1 } }],
-    ['a missing parameter', { params: withoutBay }],
-    ['a bee parameter on a horse', { params: { ...withoutBay, bodycolorh: 1 } }],
-    ['a non-number parameter', { params: { ...HORSE_PARAMS, bay: '57' } }],
+    ['more than 64 parameters', { params: Object.fromEntries(Array.from({ length: 65 }, (_, n) => [`p${n}`, n])) }],
     ['params not a map', { params: 'bay=1' }],
     ['an unknown status', { status: 'guessed' }],
     ['an unknown species', { species: 'dragon' }],
@@ -622,6 +619,17 @@ describe('firestore.rules — the look on /pets', () => {
     ['an extra field', { viewedAt: 1 }],
   ])('rejects %s', async (_label, override) => {
     await expectRejected(batchWrite(VALID_DOC_ID, { appearance: { ...HORSE_LOOK, ...override } }));
+  });
+
+  it('leaves the values to the reader: a look with a bad value is stored but read as no look', async () => {
+    const pet = await freshPet('X7');
+    await uploadPet(pet, db, { extras: {} });
+    await setDoc(doc(collection(db, META_COLLECTION)), {
+      ...validMetadataFor(pet),
+      contentHash: pet.content_hash,
+      appearance: { ...HORSE_LOOK, params: { ...withoutBay, bay: '57' } },
+    });
+    expect((await getSharedPet(pet.content_hash, db))?.appearance).toBeUndefined();
   });
 
   it('rejects a look that is not a map', async () => {

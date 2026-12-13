@@ -231,11 +231,11 @@ join on every read).
 - **Decided (2026-12-13), as built.** `appearance` on the `/pets` docs is a
   map of fields, not a string (Javier): `species`, `breed` (horse code),
   `status` (`confirmed`/`inferred`) and `params`, one number per parameter.
-  The rules require every parameter the game logs (54 horse, 18 bee/wasp),
-  no other, each a number. That costs about 700 of the 1000 expressions a
-  rule may evaluate; it fits since the tag check was made cheap (#646),
-  measured in the emulator with 30 tags, a full look, 64 mutations and both
-  parents on a correction. Inferred looks are uploaded, never replacing a
+  The rules check the shape only (keys, status, species/breed, at most 64
+  params); rules cannot type-check every member of a map at once, so the
+  app checks each value on upload and on read (cleanLook) and drops a look
+  with a missing, unknown or non-number value. A full share evaluates about
+  440 rule expressions (emulator coverage report). Inferred looks are uploaded, never replacing a
   confirmed one. The same docs carry `mutations` (gene ids, ≤ 64, checked
   per id by the reader) and `father`/`mother`. A correction carries all of
   these forward, and the reader takes each from the newest entry that has
