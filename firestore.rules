@@ -74,13 +74,12 @@ service cloud.firestore {
     }
 
     // { species, breed, status, params }: the look as logged by the game,
-    // one number per parameter. The key lists must equal HORSE_LOOK_KEYS and
+    // one number per parameter. Rules have no loops, so each known
+    // parameter is checked by name; the lists must equal HORSE_LOOK_KEYS and
     // BEE_LOOK_KEYS in src/lib/utils/shareExtras.ts (a unit test checks).
-    // A look must carry every key (the game logs all of them) and no other:
-    // Firestore keeps map keys sorted, so the joined keys must equal the list.
-    // Each value must be a number (isNumberList). The client publishes only
-    // those keys, so a parameter a game update adds is left out until both
-    // lists gain it.
+    // A look must carry every key (the game logs all of them) and no other
+    // (size plus hasAll), and each must be a number. The client publishes only those keys, so a
+    // parameter a game update adds is left out until both lists gain it.
     function isValidLook(a) {
       return a is map
         && a.keys().hasOnly(['species', 'breed', 'status', 'params'])
@@ -89,31 +88,90 @@ service cloud.firestore {
           || (a.species == 'beewasp' && !('breed' in a) && isBeeLook(a.params)));
     }
 
-    // Every element a number, in a few expressions rather than one check per
-    // element. Joined with commas, the values must read as numbers, one piece
-    // per element (a string holding a comma would make more), and no element
-    // may equal its own piece, which only a string can ("57" == "57").
-    function isNumberList(values, joined) {
-      return joined.matches('^-?[0-9][0-9.eE+-]{0,31}(,-?[0-9][0-9.eE+-]{0,31})*$')
-        && isNumberPieces(values, joined.split(','));
-    }
-
-    function isNumberPieces(values, pieces) {
-      return pieces.size() == values.size() && !values.hasAny(pieces);
-    }
-
-    // The key list must equal HORSE_LOOK_KEYS (a unit test checks).
+    // GENERATED from HORSE_LOOK_KEYS: one check per parameter.
     function isHorseLook(p) {
       return p is map
-        && p.keys().join(',') == 'bay,coatcolorh,coatcolors,coatcolorv,coatsheen,dapple,deformityears,deformitylegs,facemarking,flaxen,glowcolorb,glowcolorh,glowcolors,hasdeformityear,hasdeformityleg,hasfeathering,hashorn,hasluscioushair,hasnomane,hasparticles,haspattern,hassabino,hasunnaturalcoat,horncolorh,horncolors,horncolorv,horntype,ismagical,legmarkinglocs,legmarkings,particleslocation,particlestype,rand_calico,rand_face,rand_glow,rand_leg1,rand_leg2,rand_leg3,rand_leg4,rand_pat_blanket,rand_pat_calico,rand_pat_dapple,rand_pat_leopard,rand_pat_pinto,rand_sabino,scalebody,scaleears,scaleheadlength,scaleheadwidth,scalehorn,scalelegs,scalelegslength,scaleneck,scaletail'
-        && isNumberList(p.values(), p.values().join(','));
+        && p.size() == 54
+        && p.keys().hasAll(['bay', 'coatcolorh', 'coatcolors', 'coatcolorv', 'coatsheen', 'dapple', 'deformityears', 'deformitylegs', 'facemarking', 'flaxen', 'glowcolorb', 'glowcolorh', 'glowcolors', 'hasdeformityear', 'hasdeformityleg', 'hasfeathering', 'hashorn', 'hasluscioushair', 'hasnomane', 'hasparticles', 'haspattern', 'hassabino', 'hasunnaturalcoat', 'horncolorh', 'horncolors', 'horncolorv', 'horntype', 'ismagical', 'legmarkinglocs', 'legmarkings', 'particleslocation', 'particlestype', 'rand_calico', 'rand_face', 'rand_glow', 'rand_leg1', 'rand_leg2', 'rand_leg3', 'rand_leg4', 'rand_pat_blanket', 'rand_pat_calico', 'rand_pat_dapple', 'rand_pat_leopard', 'rand_pat_pinto', 'rand_sabino', 'scalebody', 'scaleears', 'scaleheadlength', 'scaleheadwidth', 'scalehorn', 'scalelegs', 'scalelegslength', 'scaleneck', 'scaletail'])
+        && p.bay is number
+        && p.coatcolorh is number
+        && p.coatcolors is number
+        && p.coatcolorv is number
+        && p.coatsheen is number
+        && p.dapple is number
+        && p.deformityears is number
+        && p.deformitylegs is number
+        && p.facemarking is number
+        && p.flaxen is number
+        && p.glowcolorb is number
+        && p.glowcolorh is number
+        && p.glowcolors is number
+        && p.hasdeformityear is number
+        && p.hasdeformityleg is number
+        && p.hasfeathering is number
+        && p.hashorn is number
+        && p.hasluscioushair is number
+        && p.hasnomane is number
+        && p.hasparticles is number
+        && p.haspattern is number
+        && p.hassabino is number
+        && p.hasunnaturalcoat is number
+        && p.horncolorh is number
+        && p.horncolors is number
+        && p.horncolorv is number
+        && p.horntype is number
+        && p.ismagical is number
+        && p.legmarkinglocs is number
+        && p.legmarkings is number
+        && p.particleslocation is number
+        && p.particlestype is number
+        && p.rand_calico is number
+        && p.rand_face is number
+        && p.rand_glow is number
+        && p.rand_leg1 is number
+        && p.rand_leg2 is number
+        && p.rand_leg3 is number
+        && p.rand_leg4 is number
+        && p.rand_pat_blanket is number
+        && p.rand_pat_calico is number
+        && p.rand_pat_dapple is number
+        && p.rand_pat_leopard is number
+        && p.rand_pat_pinto is number
+        && p.rand_sabino is number
+        && p.scalebody is number
+        && p.scaleears is number
+        && p.scaleheadlength is number
+        && p.scaleheadwidth is number
+        && p.scalehorn is number
+        && p.scalelegs is number
+        && p.scalelegslength is number
+        && p.scaleneck is number
+        && p.scaletail is number;
     }
 
-    // The key list must equal BEE_LOOK_KEYS (a unit test checks).
+    // GENERATED from BEE_LOOK_KEYS: one check per parameter.
     function isBeeLook(p) {
       return p is map
-        && p.keys().join(',') == 'bodycolorh,bodycolors,bodycolorv,colorlookup_glow,deformitylookup_leftantenna,deformitylookup_leftleg,deformitylookup_rightantenna,deformitylookup_rightleg,particlelookup_mount,particlelookup_name,scalelookup,scalelookup_antenna,scalelookup_head,scalelookup_tail,scalelookup_wing,wingcolorh,wingcolors,wingcolorv'
-        && isNumberList(p.values(), p.values().join(','));
+        && p.size() == 18
+        && p.keys().hasAll(['bodycolorh', 'bodycolors', 'bodycolorv', 'colorlookup_glow', 'deformitylookup_leftantenna', 'deformitylookup_leftleg', 'deformitylookup_rightantenna', 'deformitylookup_rightleg', 'particlelookup_mount', 'particlelookup_name', 'scalelookup', 'scalelookup_antenna', 'scalelookup_head', 'scalelookup_tail', 'scalelookup_wing', 'wingcolorh', 'wingcolors', 'wingcolorv'])
+        && p.bodycolorh is number
+        && p.bodycolors is number
+        && p.bodycolorv is number
+        && p.colorlookup_glow is number
+        && p.deformitylookup_leftantenna is number
+        && p.deformitylookup_leftleg is number
+        && p.deformitylookup_rightantenna is number
+        && p.deformitylookup_rightleg is number
+        && p.particlelookup_mount is number
+        && p.particlelookup_name is number
+        && p.scalelookup is number
+        && p.scalelookup_antenna is number
+        && p.scalelookup_head is number
+        && p.scalelookup_tail is number
+        && p.scalelookup_wing is number
+        && p.wingcolorh is number
+        && p.wingcolors is number
+        && p.wingcolorv is number;
     }
 
     // A correction may not rewrite the identity of the pet it corrects —

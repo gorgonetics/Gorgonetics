@@ -41,9 +41,10 @@ describe('look key lists match firestore.rules', () => {
   ])('%s', (fn, keys) => {
     const start = rules.indexOf(`function ${fn}(p)`);
     const body = rules.slice(start, rules.indexOf('    }', start));
-    expect(body).toContain(`p.keys().join(',') == '${keys.join(',')}'`);
-    // Firestore keeps map keys sorted: the list must be too.
-    expect([...keys]).toEqual([...keys].sort());
+    expect(body).toContain(`p.size() == ${keys.length}`);
+    const list = body.slice(body.indexOf('hasAll([') + 8, body.indexOf('])'));
+    expect(list.split(',').map((k) => k.trim().replace(/'/g, ''))).toEqual([...keys]);
+    for (const k of keys) expect(body).toContain(`p.${k} is number`);
   });
 });
 
