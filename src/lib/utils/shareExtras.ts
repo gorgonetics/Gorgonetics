@@ -10,10 +10,13 @@
 import type { ObservationStatus } from '#lib/utils/appearanceCapture.js';
 import type { AppearanceSpecies } from '#lib/utils/appearanceLog.js';
 
+/** A recorded look as the game logged it: one number per parameter. */
 export interface SharedLook {
-  /** The canonical descriptor string, as stored locally in `descriptor_key`. */
-  look: string;
+  species: AppearanceSpecies;
+  /** Horse breed code as logged (`Kb`); absent for bees and wasps. */
+  breed?: string;
   status: ObservationStatus;
+  params: Record<string, number>;
 }
 
 export interface ShareExtras {
@@ -24,37 +27,117 @@ export interface ShareExtras {
   mother?: string;
 }
 
-export const LOOK_MAX_LENGTH = 4096;
 export const MUTATIONS_CAP = 64;
 export const PARENT_MAX_LENGTH = 100;
-/** Same pattern as firestore.rules' `isValidLook`. */
-export const LOOK_PATTERN = /^(breed=[A-Za-z]{0,4}|species=beewasp)(;[a-z0-9_]{1,40}=-?[0-9][0-9.eE+-]{0,31})+$/;
 const GENE_ID = /^\d{2}[A-Z]\d{1,2}$/;
 
-/** A descriptor string read back into its parts, or null when it is not one. */
-export function parseDescriptorKey(
-  key: string,
-): { species: AppearanceSpecies; breed: string; params: Record<string, number> } | null {
-  if (key.length > LOOK_MAX_LENGTH || !LOOK_PATTERN.test(key)) return null;
-  const [head, ...fields] = key.split(';');
-  const species: AppearanceSpecies = head.startsWith('breed=') ? 'horse' : 'beewasp';
-  const breed = species === 'horse' ? head.slice('breed='.length) : '';
-  const params: Record<string, number> = {};
-  for (const f of fields) {
-    const eq = f.indexOf('=');
-    const value = Number(f.slice(eq + 1));
-    if (!Number.isFinite(value)) return null;
-    params[f.slice(0, eq)] = value;
-  }
-  return { species, breed, params };
-}
+/**
+ * The parameters a look publishes, per species: every one the game logs
+ * (each logged look carries all of them). firestore.rules checks each by
+ * name, requires all of them, and must list the same keys; a key the game adds later is dropped
+ * on upload until both lists gain it.
+ */
+export const HORSE_LOOK_KEYS: readonly string[] = [
+  'bay',
+  'coatcolorh',
+  'coatcolors',
+  'coatcolorv',
+  'coatsheen',
+  'dapple',
+  'deformityears',
+  'deformitylegs',
+  'facemarking',
+  'flaxen',
+  'glowcolorb',
+  'glowcolorh',
+  'glowcolors',
+  'hasdeformityear',
+  'hasdeformityleg',
+  'hasfeathering',
+  'hashorn',
+  'hasluscioushair',
+  'hasnomane',
+  'hasparticles',
+  'haspattern',
+  'hassabino',
+  'hasunnaturalcoat',
+  'horncolorh',
+  'horncolors',
+  'horncolorv',
+  'horntype',
+  'ismagical',
+  'legmarkinglocs',
+  'legmarkings',
+  'particleslocation',
+  'particlestype',
+  'rand_calico',
+  'rand_face',
+  'rand_glow',
+  'rand_leg1',
+  'rand_leg2',
+  'rand_leg3',
+  'rand_leg4',
+  'rand_pat_blanket',
+  'rand_pat_calico',
+  'rand_pat_dapple',
+  'rand_pat_leopard',
+  'rand_pat_pinto',
+  'rand_sabino',
+  'scalebody',
+  'scaleears',
+  'scaleheadlength',
+  'scaleheadwidth',
+  'scalehorn',
+  'scalelegs',
+  'scalelegslength',
+  'scaleneck',
+  'scaletail',
+];
+export const BEE_LOOK_KEYS: readonly string[] = [
+  'bodycolorh',
+  'bodycolors',
+  'bodycolorv',
+  'colorlookup_glow',
+  'deformitylookup_leftantenna',
+  'deformitylookup_leftleg',
+  'deformitylookup_rightantenna',
+  'deformitylookup_rightleg',
+  'particlelookup_mount',
+  'particlelookup_name',
+  'scalelookup',
+  'scalelookup_antenna',
+  'scalelookup_head',
+  'scalelookup_tail',
+  'scalelookup_wing',
+  'wingcolorh',
+  'wingcolors',
+  'wingcolorv',
+];
+const LOOK_KEYS: Record<AppearanceSpecies, ReadonlySet<string>> = {
+  horse: new Set(HORSE_LOOK_KEYS),
+  beewasp: new Set(BEE_LOOK_KEYS),
+};
 
-function readLook(raw: unknown): SharedLook | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const { look, status } = raw as Record<string, unknown>;
-  if (typeof look !== 'string' || !parseDescriptorKey(look)) return undefined;
-  if (status !== 'confirmed' && status !== 'inferred') return undefined;
-  return { look, status };
+/**
+ * A look ready for the wire: known parameters only, numbers only. Null
+ * unless every known parameter is there, or for another species.
+ */
+export function cleanLook(raw: unknown): SharedLook | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const { species, breed, status, params } = raw as Record<string, unknown>;
+  if (species !== 'horse' && species !== 'beewasp') return null;
+  if (status !== 'confirmed' && status !== 'inferred') return null;
+  if (typeof params !== 'object' || params === null) return null;
+  const known = LOOK_KEYS[species];
+  const kept: Record<string, number> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (known.has(k) && typeof v === 'number' && Number.isFinite(v)) kept[k] = v;
+  }
+  // The rules take only complete looks: every look the game logs is.
+  if (Object.keys(kept).length !== known.size) return null;
+  if (species === 'beewasp') return { species, status, params: kept };
+  if (typeof breed !== 'string' || breed.length > 4) return null;
+  return { species, breed, status, params: kept };
 }
 
 function readMutations(raw: unknown): string[] | undefined {
@@ -69,11 +152,12 @@ function readParent(raw: unknown): string | undefined {
   return name && name.length <= PARENT_MAX_LENGTH ? name : undefined;
 }
 
-/** The extras on a catalogue doc, each dropped when malformed. */
+/**
+ * The extras on a /pets doc, each dropped when malformed. The look is not
+ * among them: it lives in /looks (see firestore.rules).
+ */
 export function readShareExtras(data: Record<string, unknown>): ShareExtras {
   const out: ShareExtras = {};
-  const appearance = readLook(data.appearance);
-  if (appearance) out.appearance = appearance;
   const mutations = readMutations(data.mutations);
   if (mutations) out.mutations = mutations;
   const father = readParent(data.father);
@@ -83,7 +167,7 @@ export function readShareExtras(data: Record<string, unknown>): ShareExtras {
   return out;
 }
 
-/** The wire fields for `extras`: only the ones present, cleaned as on read. */
+/** The /pets wire fields for `extras`: only the ones present, cleaned as on read; no look. */
 export function extrasPayload(extras: ShareExtras): Record<string, unknown> {
   return readShareExtras(extras as Record<string, unknown>) as Record<string, unknown>;
 }
@@ -111,15 +195,34 @@ export function mergeShareExtras(local: ShareExtras, published: ShareExtras): Sh
   return out;
 }
 
+/** One string per look, for comparing two of them. */
+function lookKey(l?: SharedLook): string {
+  if (!l) return '';
+  const params = Object.keys(l.params)
+    .sort()
+    .map((k) => `${k}=${l.params[k]}`);
+  return [l.species, l.breed ?? '', l.status, ...params].join(';');
+}
+
 export function sameShareExtras(a: ShareExtras, b: ShareExtras): boolean {
   const list = (x?: string[]) => (x ?? []).join(',');
   return (
-    a.appearance?.look === b.appearance?.look &&
-    a.appearance?.status === b.appearance?.status &&
+    lookKey(a.appearance) === lookKey(b.appearance) &&
     list(a.mutations) === list(b.mutations) &&
     a.father === b.father &&
     a.mother === b.mother
   );
+}
+
+/**
+ * The look to publish, or null when the catalogue's is as good: no local
+ * look, the same look, or a confirmed one published that `local` (only
+ * inferred) must not replace.
+ */
+export function lookToPublish(local: SharedLook | undefined, published: SharedLook | undefined): SharedLook | null {
+  if (!local) return null;
+  const next = mergeShareExtras({ appearance: local }, published ? { appearance: published } : {}).appearance;
+  return next && lookKey(next) !== lookKey(published) ? next : null;
 }
 
 /**

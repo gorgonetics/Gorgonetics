@@ -1,24 +1,50 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  BEE_LOOK_KEYS,
+  cleanLook,
+  HORSE_LOOK_KEYS,
   latestShareExtras,
   mergeShareExtras,
-  parseDescriptorKey,
   readShareExtras,
   sameShareExtras,
 } from '#lib/utils/shareExtras.js';
 
-const HORSE = 'breed=Kb;bay=57;coatcolorh=68';
-const BEE = 'species=beewasp;bodycolorh=63;bodycolors=1.06;scalelookup=-2';
-
-describe('parseDescriptorKey', () => {
-  it('reads horse and bee descriptors back', () => {
-    expect(parseDescriptorKey(HORSE)).toEqual({ species: 'horse', breed: 'Kb', params: { bay: 57, coatcolorh: 68 } });
-    expect(parseDescriptorKey(BEE)?.params).toEqual({ bodycolorh: 63, bodycolors: 1.06, scalelookup: -2 });
+describe('cleanLook', () => {
+  const full = Object.fromEntries(HORSE_LOOK_KEYS.map((k) => [k, 1]));
+  it('keeps known numeric parameters only', () => {
+    expect(cleanLook({ species: 'horse', breed: 'Kb', status: 'confirmed', params: { ...full, wings: 1 } })).toEqual({
+      species: 'horse',
+      breed: 'Kb',
+      status: 'confirmed',
+      params: full,
+    });
   });
-  it('rejects anything else', () => {
-    expect(parseDescriptorKey('hello')).toBeNull();
-    expect(parseDescriptorKey('breed=Kb')).toBeNull();
-    expect(parseDescriptorKey('breed=Kb;bay=x')).toBeNull();
+  it('drops an incomplete look', () => {
+    expect(
+      cleanLook({ species: 'horse', breed: 'Kb', status: 'confirmed', params: { ...full, flaxen: '3' } }),
+    ).toBeNull();
+  });
+  it('rejects a look without usable parameters, species or status', () => {
+    expect(cleanLook({ species: 'horse', breed: 'Kb', status: 'confirmed', params: { wings: 1 } })).toBeNull();
+    expect(cleanLook({ species: 'dragon', status: 'confirmed', params: { bay: 1 } })).toBeNull();
+    expect(cleanLook({ species: 'beewasp', status: 'maybe', params: { bodycolorh: 1 } })).toBeNull();
+    expect(cleanLook({ species: 'horse', status: 'confirmed', params: { bay: 1 } })).toBeNull();
+  });
+});
+
+describe('look key lists match firestore.rules', () => {
+  const rules = readFileSync('firestore.rules', 'utf8');
+  it.each([
+    ['isHorseLook', HORSE_LOOK_KEYS],
+    ['isBeeLook', BEE_LOOK_KEYS],
+  ])('%s', (fn, keys) => {
+    const start = rules.indexOf(`function ${fn}(p)`);
+    const body = rules.slice(start, rules.indexOf('    }', start));
+    expect(body).toContain(`p.size() == ${keys.length}`);
+    const list = body.slice(body.indexOf('hasAll([') + 8, body.indexOf('])'));
+    expect(list.split(',').map((k) => k.trim().replace(/'/g, ''))).toEqual([...keys]);
+    for (const k of keys) expect(body).toContain(`p.${k} is number`);
   });
 });
 
@@ -36,8 +62,8 @@ describe('readShareExtras', () => {
 });
 
 describe('mergeShareExtras', () => {
-  const confirmed = { look: HORSE, status: 'confirmed' as const };
-  const inferred = { look: BEE, status: 'inferred' as const };
+  const confirmed = { species: 'horse' as const, breed: 'Kb', status: 'confirmed' as const, params: { bay: 1 } };
+  const inferred = { ...confirmed, status: 'inferred' as const, params: { bay: 2 } };
   it('keeps a published confirmed look over a local inferred one', () => {
     expect(mergeShareExtras({ appearance: inferred }, { appearance: confirmed }).appearance).toBe(confirmed);
   });

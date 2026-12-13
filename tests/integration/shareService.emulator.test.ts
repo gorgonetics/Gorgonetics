@@ -34,6 +34,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { getSharedPet, listPets, uploadPet } from '#lib/services/shareService.js';
 import { Gender } from '#lib/types/index.js';
 import { sha256Hex } from '#lib/utils/hash.js';
+import { BEE_LOOK_KEYS } from '#lib/utils/shareExtras.js';
 import { freshPet } from '../fixtures/sharePet.js';
 
 const META_COLLECTION = 'pets';
@@ -488,16 +489,30 @@ describe('firestore.rules — forbids mutations after create', () => {
   });
 });
 
-// A full horse look as the app records it (~800 characters, every key).
-const HORSE_LOOK =
-  'breed=Kb;bay=57;coatcolorh=68;coatcolors=85;coatcolorv=34;coatsheen=100;dapple=54;deformityears=34;deformitylegs=40;facemarking=37;flaxen=46;glowcolorb=100;glowcolorh=49;glowcolors=96;hasdeformityear=34;hasdeformityleg=19;hasfeathering=1;hashorn=98;hasluscioushair=0;hasnomane=0;hasparticles=0;haspattern=100;hassabino=24;hasunnaturalcoat=28;horncolorh=100;horncolors=15;horncolorv=46;horntype=2;ismagical=0;legmarkinglocs=19;legmarkings=5678;particleslocation=3;particlestype=2;rand_calico=0;rand_face=0;rand_glow=0;rand_leg1=2;rand_leg2=3;rand_leg3=0;rand_leg4=2;rand_pat_blanket=2;rand_pat_calico=2;rand_pat_dapple=0;rand_pat_leopard=2;rand_pat_pinto=0;rand_sabino=1;scalebody=24;scaleears=47;scaleheadlength=63;scaleheadwidth=22;scalehorn=38;scalelegs=30;scalelegslength=11;scaleneck=28;scaletail=33';
-const BEE_LOOK = 'species=beewasp;bodycolorh=63;bodycolors=1.06;bodycolorv=1.0500000000000003;scalelookup=-2';
+// A full horse look as the game logs it: all 54 parameters.
+const HORSE_PARAMS = Object.fromEntries(
+  'bay=57;coatcolorh=68;coatcolors=85;coatcolorv=34;coatsheen=100;dapple=54;deformityears=34;deformitylegs=40;facemarking=37;flaxen=46;glowcolorb=100;glowcolorh=49;glowcolors=96;hasdeformityear=34;hasdeformityleg=19;hasfeathering=1;hashorn=98;hasluscioushair=0;hasnomane=0;hasparticles=0;haspattern=100;hassabino=24;hasunnaturalcoat=28;horncolorh=100;horncolors=15;horncolorv=46;horntype=2;ismagical=0;legmarkinglocs=19;legmarkings=5678;particleslocation=3;particlestype=2;rand_calico=0;rand_face=0;rand_glow=0;rand_leg1=2;rand_leg2=3;rand_leg3=0;rand_leg4=2;rand_pat_blanket=2;rand_pat_calico=2;rand_pat_dapple=0;rand_pat_leopard=2;rand_pat_pinto=0;rand_sabino=1;scalebody=24;scaleears=47;scaleheadlength=63;scaleheadwidth=22;scalehorn=38;scalelegs=30;scalelegslength=11;scaleneck=28;scaletail=33'
+    .split(';')
+    .map((kv) => [kv.split('=')[0], Number(kv.split('=')[1])]),
+);
+const HORSE_LOOK = { species: 'horse' as const, breed: 'Kb', status: 'confirmed' as const, params: HORSE_PARAMS };
+const BEE_LOOK = {
+  species: 'beewasp' as const,
+  status: 'inferred' as const,
+  params: {
+    ...Object.fromEntries(BEE_LOOK_KEYS.map((k) => [k, 0])),
+    bodycolorh: 63,
+    bodycolors: 1.06,
+    bodycolorv: 1.0500000000000003,
+    scalelookup: -2,
+  },
+};
 
 describe('shared looks, mutations and parents', () => {
   it('a first share carries them, and a fetch returns them', async () => {
     const pet = await freshPet('X1');
     const extras = {
-      appearance: { look: HORSE_LOOK, status: 'confirmed' as const },
+      appearance: HORSE_LOOK,
       mutations: ['35B4', '24G1'],
       father: 'Kb M 36 97 94 89 88 26 31 Ant',
       mother: 'Kb F 36 87 99 98 75 28 30',
@@ -513,7 +528,7 @@ describe('shared looks, mutations and parents', () => {
   it('a look recorded after sharing goes out as a correction; the same again is a no-op', async () => {
     const pet = await freshPet('X2');
     await uploadPet(pet, db, { extras: {} });
-    const extras = { appearance: { look: BEE_LOOK, status: 'inferred' as const } };
+    const extras = { appearance: BEE_LOOK };
     expect((await uploadPet(pet, db, { extras })).status).toBe('created');
     expect((await uploadPet(pet, db, { extras })).status).toBe('already-shared');
     expect((await getSharedPet(pet.content_hash, db))?.appearance).toEqual(extras.appearance);
@@ -531,11 +546,19 @@ describe('shared looks, mutations and parents', () => {
 
   it('an inferred look does not replace a confirmed one', async () => {
     const pet = await freshPet('X4');
-    const confirmed = { look: HORSE_LOOK, status: 'confirmed' as const };
+    const confirmed = HORSE_LOOK;
     await uploadPet(pet, db, { extras: { appearance: confirmed } });
-    const inferred = { look: HORSE_LOOK.replace('bay=57', 'bay=12'), status: 'inferred' as const };
+    const inferred = { ...HORSE_LOOK, status: 'inferred' as const, params: { ...HORSE_PARAMS, bay: 12 } };
     expect((await uploadPet(pet, db, { extras: { appearance: inferred } })).status).toBe('already-shared');
     expect((await getSharedPet(pet.content_hash, db))?.appearance).toEqual(confirmed);
+  });
+
+  it('a look goes to /looks, not onto the /pets doc', async () => {
+    const pet = await freshPet('X6');
+    await uploadPet(pet, db, { extras: { appearance: HORSE_LOOK } });
+    expect((await getDocs(query(collection(db, 'looks')))).size).toBe(1);
+    const meta = await getDocs(query(collection(db, META_COLLECTION)));
+    expect(meta.docs.every((d) => !('appearance' in d.data()))).toBe(true);
   });
 
   it('an entry from an older app (no extras) does not hide earlier ones on read', async () => {
@@ -550,27 +573,82 @@ describe('shared looks, mutations and parents', () => {
   });
 });
 
-describe('firestore.rules — shared look, mutations and parents', () => {
-  it('accepts a full horse look and a bee look', async () => {
-    await batchWrite(VALID_DOC_ID, { appearance: { look: HORSE_LOOK, status: 'confirmed' } });
-    await batchWrite('b'.repeat(64), {
-      appearance: { look: BEE_LOOK, status: 'inferred' },
-      mutations: [],
-      mother: 'M',
+/** A /looks doc for `hash`, valid unless overridden. */
+function lookDoc(hash: string, override: Record<string, unknown> = {}) {
+  return {
+    ...HORSE_LOOK,
+    contentHash: hash,
+    schemaVersion: 1,
+    appVersion: '0.13.0',
+    uploadedAt: serverTimestamp(),
+    uploaderUid: null,
+    ...override,
+  };
+}
+
+const withoutBay = Object.fromEntries(Object.entries(HORSE_PARAMS).filter(([k]) => k !== 'bay'));
+
+describe('firestore.rules — mutations and parents on /pets', () => {
+  it('stays inside the rules budget: a correction with 22 tags, 64 mutations and both parents (23 is over)', async () => {
+    await batchWrite(VALID_DOC_ID);
+    await setDoc(doc(collection(db, META_COLLECTION)), {
+      ...validMetadata(),
+      contentHash: VALID_DOC_ID,
+      tags: Array.from({ length: 22 }, (_, n) => `${n}`.padEnd(64, 'x')),
+      mutations: Array.from({ length: 64 }, () => '01A1'),
+      father: 'x'.repeat(100),
+      mother: 'y'.repeat(100),
     });
     expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 
   it.each([
-    ['a look that is not a descriptor string', { appearance: { look: 'hello', status: 'confirmed' } }],
-    ['an unknown look status', { appearance: { look: BEE_LOOK, status: 'guessed' } }],
-    ['an extra key in appearance', { appearance: { look: BEE_LOOK, status: 'confirmed', at: 1 } }],
-    ['an over-long look', { appearance: { look: `${BEE_LOOK};${'a=1;'.repeat(1100)}a=1`, status: 'confirmed' } }],
+    ['a look on the /pets doc (it has its own collection)', { appearance: HORSE_LOOK }],
     ['more than 64 mutations', { mutations: Array.from({ length: 65 }, () => '01A1') }],
     ['mutations not a list', { mutations: '01A1' }],
     ['an over-long father', { father: 'x'.repeat(101) }],
     ['a non-string mother', { mother: 7 }],
   ])('rejects %s', async (_label, override) => {
     await expectRejected(batchWrite(VALID_DOC_ID, override));
+  });
+});
+
+describe('firestore.rules — /looks', () => {
+  it('accepts a full horse look and a full bee look for a published genome', async () => {
+    await batchWrite(VALID_DOC_ID);
+    await setDoc(doc(collection(db, 'looks')), lookDoc(VALID_DOC_ID));
+    const { breed: _breed, ...bee } = lookDoc(VALID_DOC_ID, BEE_LOOK);
+    await setDoc(doc(collection(db, 'looks')), bee);
+    expect((await getDocs(query(collection(db, 'looks')))).size).toBe(2);
+  });
+
+  it('rejects a look for a genome that is not published', async () => {
+    await expectRejected(setDoc(doc(collection(db, 'looks')), lookDoc(VALID_DOC_ID)));
+  });
+
+  it.each([
+    ['an unknown parameter', { params: { ...HORSE_PARAMS, wings: 1 } }],
+    ['a missing parameter', { params: withoutBay }],
+    ['a bee parameter on a horse', { params: { ...withoutBay, bodycolorh: 1 } }],
+    ['a non-number parameter', { params: { ...HORSE_PARAMS, bay: '57' } }],
+    ['params not a map', { params: 'bay=1' }],
+    ['an unknown status', { status: 'guessed' }],
+    ['an unknown species', { species: 'dragon' }],
+    ['a horse look with an over-long breed', { breed: 'Kurbone' }],
+    ['a bee look with a breed', { ...BEE_LOOK, breed: 'Kb' }],
+    ['an extra field', { viewedAt: 1 }],
+    ['an uploader id', { uploaderUid: 'someone' }],
+    ['a malformed contentHash', { contentHash: 'abc' }],
+  ])('rejects %s', async (_label, override) => {
+    await batchWrite(VALID_DOC_ID);
+    await expectRejected(setDoc(doc(collection(db, 'looks')), lookDoc(VALID_DOC_ID, override)));
+  });
+
+  it('rejects updates and deletes', async () => {
+    await batchWrite(VALID_DOC_ID);
+    const ref = doc(collection(db, 'looks'));
+    await setDoc(ref, lookDoc(VALID_DOC_ID));
+    await expectRejected(setDoc(ref, lookDoc(VALID_DOC_ID, { status: 'inferred' })));
+    await expectRejected(deleteDoc(ref));
   });
 });

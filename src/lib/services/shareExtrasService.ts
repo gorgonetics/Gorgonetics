@@ -4,10 +4,13 @@
  * community entry carries when it is imported.
  */
 import { getDb, type TxStatement } from '#lib/services/database.js';
-import { parseDescriptorKey, type ShareExtras } from '#lib/utils/shareExtras.js';
+import { descriptorKey } from '#lib/utils/appearanceLog.js';
+import { cleanLook, type ShareExtras } from '#lib/utils/shareExtras.js';
 
 interface ObservationRow {
-  descriptor_key: string;
+  species: string;
+  breed_code: string;
+  params: string;
   status: string;
   viewed_at: string;
 }
@@ -30,8 +33,18 @@ export async function loadShareExtras(contentHash: string): Promise<ShareExtras>
     (a, b) =>
       Number(b.status === 'confirmed') - Number(a.status === 'confirmed') || b.viewed_at.localeCompare(a.viewed_at),
   )[0];
-  if (best && (best.status === 'confirmed' || best.status === 'inferred')) {
-    out.appearance = { look: best.descriptor_key, status: best.status };
+  if (best) {
+    try {
+      const look = cleanLook({
+        species: best.species,
+        breed: best.breed_code,
+        status: best.status,
+        params: JSON.parse(best.params),
+      });
+      if (look) out.appearance = look;
+    } catch {
+      /* a corrupt row publishes no look */
+    }
   }
   if (mutations[0]) {
     try {
@@ -56,8 +69,8 @@ export async function storeCommunityExtras(contentHash: string, name: string, ex
   const db = getDb();
   const now = new Date().toISOString();
   const statements: TxStatement[] = [];
-  const parsed = extras.appearance ? parseDescriptorKey(extras.appearance.look) : null;
-  if (extras.appearance && parsed) {
+  const look = extras.appearance ? cleanLook(extras.appearance) : null;
+  if (look) {
     const existing = await db.select<unknown[]>('SELECT * FROM appearance_observations WHERE content_hash = $hash', {
       hash: contentHash,
     });
@@ -68,13 +81,13 @@ export async function storeCommunityExtras(contentHash: string, name: string, ex
           VALUES ($hash, $species, $breed, $params, $key, $viewed, $status, $source, $gap, $created)`,
         params: {
           hash: contentHash,
-          species: parsed.species,
-          breed: parsed.breed,
-          params: JSON.stringify(parsed.params),
-          key: extras.appearance.look,
+          species: look.species,
+          breed: look.breed ?? '',
+          params: JSON.stringify(look.params),
+          key: descriptorKey(look.species, { breed: look.breed ?? '', params: look.params }),
           // No view time is published; the import time stands in for it.
           viewed: now,
-          status: extras.appearance.status,
+          status: look.status,
           source: 'community',
           gap: null,
           created: now,

@@ -228,32 +228,23 @@ join on every read).
   before.
 - **Privacy.** No view time at all: the field holds only the look and its
   status. No character name beyond what the shared pet already carries.
-- **Decided (2026-12-13), as built.** `appearance` is `{ look, status }`: the
-  canonical descriptor string (rules: length ≤ 4096 and a pattern) and
-  `confirmed`/`inferred`. Inferred looks are uploaded, never replacing a
-  confirmed one. The same docs also carry `mutations` (gene ids, ≤ 64,
-  checked per id by the reader) and `father`/`mother` (stable panel names).
-  A correction carries the previous extras forward, and the reader takes
-  each from the newest entry that has it. A full horse look passes the rules
-  in the emulator tests. With auto-share on, Read stable publishes right
-  after a read; otherwise the next share does. Imported community pets keep
-  the extras locally (look source `community`), never over the app's own.
-- **Open: encoding of `appearance`** (undecided, 2026-12-12; see above).
-  - *Descriptor string*: compact; rules check length (`size() <= 4096`) and a
-    `name=number;…` pattern; the app parses it back. Not readable or
-    queryable per component in Firestore (the solver reads whole looks anyway).
-  - *Map of numbers*: readable in the console and queryable per component.
-    Rules have no loops, so checking every value means one written-out check
-    per key (~80 for horses, a different set for bees), or checking only that
-    it is a bounded map and validating values in the reader.
-  - The 1000-expressions-per-request limit is not a reason to prefer either.
-    Commit 0d0c5f2 blamed it for denied corrections, but a rough count of the
-    `/pets` create rule then (30 unrolled tag checks, evaluated twice) comes
-    to well under 1000, so that diagnosis is doubtful. An emulator test with
-    a full horse map would settle it before choosing.
-- **Open.** Whether to upload inferred looks at all; whether a correction
-  should carry forward the previous `appearance` automatically (simplest for
-  readers) or rely on the "latest with appearance" read rule.
+- **Decided (2026-12-13), as built.** The look is published as fields, in
+  its own add-only collection `/looks` (auto-ID, `contentHash` back-reference,
+  newest per hash wins): `species`, `breed` (horse code), `status`
+  (`confirmed`/`inferred`) and `params`, one number per parameter. The rules
+  require every parameter the game logs (54 horse, 18 bee/wasp), no other,
+  each a number. That check costs about 700 of the 1000 expressions a rule
+  may evaluate, so it cannot sit on the `/pets` doc: measured in the
+  emulator, a `/pets` correction already stops at 27 tags on main, and a
+  fully checked look on it fails even with none. A descriptor string with a
+  pattern check fitted on `/pets` but was rejected as a design (Javier).
+  Inferred looks are uploaded, never replacing a confirmed one. The `/pets`
+  docs carry `mutations` (gene ids, ≤ 64, checked per id by the reader) and
+  `father`/`mother`; a correction carries these forward, and the reader takes
+  each from the newest entry that has it. With auto-share on, Read stable
+  publishes right after a read; otherwise the next share does. Imported
+  community pets keep all of it locally (look source `community`), never over
+  the app's own.
 
 ## 5. Risks
 

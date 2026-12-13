@@ -352,7 +352,10 @@ function splitTopLevel(body: string): string[] {
   return fields;
 }
 
-function descriptorKey(species: AppearanceSpecies, d: { breed: string; params: Record<string, number> }): string {
+export function descriptorKey(
+  species: AppearanceSpecies,
+  d: { breed: string; params: Record<string, number> },
+): string {
   const fields = Object.keys(d.params)
     .sort()
     .map((k) => `${k}=${d.params[k]}`);
