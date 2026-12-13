@@ -3,10 +3,12 @@ import type { Pet } from '#lib/types/index.js';
 import {
   appearanceSpecies,
   expectedBreedCode,
+  groupSightings,
   needsAppearance,
   needsAttributes,
   observationsFromPairs,
   pickManual,
+  pickShownInStable,
 } from '#lib/utils/appearanceCapture.js';
 import type { AnimalDescriptor, AppearancePair } from '#lib/utils/appearanceLog.js';
 
@@ -97,5 +99,46 @@ describe('queues', () => {
   it('offers stabled, captured animals only', () => {
     expect(needsAppearance(pets, new Set(['seen'])).map((p) => p.content_hash)).toEqual(['todo']);
     expect(needsAttributes(pets).map((p) => p.content_hash)).toEqual(['todo']);
+  });
+});
+
+describe('groupSightings', () => {
+  const row = (id: number, key: string, viewed: string, status: 'inferred' | 'confirmed') => ({
+    id,
+    descriptor_key: key,
+    viewed_at: viewed,
+    status,
+  });
+
+  it('lists one look once however often it was seen, preferring a confirmed sighting', () => {
+    const groups = groupSightings([
+      row(1, 'k1', '2026-12-13T15:01:00.000Z', 'confirmed'),
+      row(2, 'k1', '2026-12-13T17:50:00.000Z', 'inferred'),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ confirmed: true, ids: [2, 1], lastSeen: '2026-12-13T17:50:00.000Z' });
+    expect(groups[0].look.id).toBe(1);
+  });
+
+  it('keeps different looks apart, newest first', () => {
+    const groups = groupSightings([
+      row(1, 'k1', '2026-12-13T15:01:00.000Z', 'confirmed'),
+      row(2, 'k2', '2026-12-13T17:50:00.000Z', 'inferred'),
+    ]);
+    expect(groups.map((g) => g.look.descriptor_key)).toEqual(['k2', 'k1']);
+    expect(groups[0].confirmed).toBe(false);
+  });
+});
+
+describe('pickShownInStable', () => {
+  it('takes the newest look, even with others of the breed loaded', () => {
+    const pick = pickShownInStable(pet({}), [look('b'), look('a')], new Map());
+    expect(pick).toMatchObject({ kind: 'one', descriptor: { key: 'b' } });
+  });
+
+  it('refuses a newest look of another breed or already another animal', () => {
+    expect(pickShownInStable(pet({}), [look('a', 'Pt'), look('b')], new Map()).kind).toBe('none');
+    expect(pickShownInStable(pet({}), [look('a'), look('b')], new Map([['a', 'other']])).kind).toBe('none');
+    expect(pickShownInStable(pet({}), [], new Map()).kind).toBe('none');
   });
 });
