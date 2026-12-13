@@ -1,3 +1,8 @@
+<script lang="ts" module>
+/** Global-shortcut register/unregister calls, run one after another across dialog instances. */
+const shortcutQueue: { tail: Promise<void> } = { tail: Promise.resolve() };
+</script>
+
 <script lang="ts">
 /**
  * Read stable — walk the game's stable and let the app read each animal
@@ -7,7 +12,7 @@
  * checks the attributes, and keeps the parents. See stableReadService.
  */
 import { onDestroy, onMount } from 'svelte';
-import { importFromScreen, readStable, type StableRead } from '#lib/services/stableReadService.js';
+import { importFromScreen, readStable, type StableRead, screenCharacter } from '#lib/services/stableReadService.js';
 import { refreshMutations, refreshObserved, screenshotOnRecord } from '#lib/stores/appearance.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
@@ -29,6 +34,8 @@ interface Entry {
   applied?: boolean;
   /** Name typed for "Add from screen", prefilled from what was read. */
   addName?: string;
+  /** Owning character for "Add from screen", prefilled from Player.log or the last import. */
+  addCharacter?: string;
   added?: { ok: boolean; text: string };
 }
 
@@ -43,6 +50,7 @@ async function readNow(): Promise<void> {
   const id = nextId++;
   try {
     const result = await readStable($pets, { portrait: $screenshotOnRecord });
+    const importable = result.ok && result.read.genetics?.kind === 'unmatched' && result.read.genetics.importable;
     const entry: Entry = result.ok
       ? {
           id,
@@ -50,6 +58,7 @@ async function readNow(): Promise<void> {
           read: result.read,
           addName:
             result.read.fields.name ?? (result.read.genetics?.kind === 'unmatched' ? result.read.genetics.name : ''),
+          addCharacter: importable ? await screenCharacter() : '',
         }
       : { id, at: new Date(), error: result.reason };
     entries = [entry, ...entries].slice(0, 30);
@@ -65,7 +74,7 @@ async function readNow(): Promise<void> {
 async function addFromScreen(entry: Entry): Promise<void> {
   const g = entry.read?.genetics;
   if (g?.kind !== 'unmatched' || !g.importable) return;
-  const added = await importFromScreen(g.importable, entry.addName ?? '');
+  const added = await importFromScreen(g.importable, entry.addName ?? '', entry.addCharacter ?? '');
   entries = entries.map((e) => (e.id === entry.id ? { ...e, added } : e));
   if (added.ok) await refreshMutations();
 }
@@ -78,19 +87,36 @@ async function useGameValues(entry: Entry): Promise<void> {
   entries = entries.map((e) => (e.id === entry.id ? { ...e, applied: true } : e));
 }
 
-onMount(async () => {
-  try {
-    const { register } = await import('@tauri-apps/plugin-global-shortcut');
-    await register(SHORTCUT, (event) => {
-      if (event.state === 'Pressed') void readNow();
-    });
-  } catch (err) {
-    shortcutError = `The Ctrl+Shift+G shortcut is unavailable (${String(err)}). Use Read now instead.`;
-  }
+// Registration and release are chained so they run in order: a dialog
+// closed before `register` finished must still release the shortcut, and a
+// quick reopen must not have its new registration removed by the old
+// dialog's release. Module-level, so it spans dialog instances.
+let destroyed = false;
+
+onMount(() => {
+  shortcutQueue.tail = shortcutQueue.tail.then(async () => {
+    if (destroyed) return;
+    try {
+      const { register } = await import('@tauri-apps/plugin-global-shortcut');
+      await register(SHORTCUT, (event) => {
+        if (event.state === 'Pressed' && !destroyed) void readNow();
+      });
+    } catch (err) {
+      shortcutError = `The Ctrl+Shift+G shortcut is unavailable (${String(err)}). Use Read now instead.`;
+    }
+  });
 });
 
 onDestroy(() => {
-  void import('@tauri-apps/plugin-global-shortcut').then(({ unregister }) => unregister(SHORTCUT)).catch(() => {});
+  destroyed = true;
+  shortcutQueue.tail = shortcutQueue.tail.then(async () => {
+    try {
+      const { unregister } = await import('@tauri-apps/plugin-global-shortcut');
+      await unregister(SHORTCUT);
+    } catch {
+      // Not registered.
+    }
+  });
 });
 
 function lookText(read: StableRead): { ok: boolean; text: string } | null {
@@ -193,10 +219,12 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                     <p class="rs-muted">
                       Its genes were read from the Genetics window ({read.genetics.importable.species === 'horse' ? 'horse' : 'bee/wasp'},
                       {read.genetics.importable.mutated.length > 0 ? `mutated ${read.genetics.importable.mutated.join(', ')}` : 'no mutations'}).
-                      Check the name matches the game exactly, then add it.
+                      Check the animal's name and its owner's character name match the game exactly (they go into its gene
+                      file, so a gene file saved later is recognised as the same animal), then add it.
                     </p>
                     <div class="rs-add">
-                      <input type="text" aria-label="Animal name" bind:value={entry.addName} />
+                      <input type="text" aria-label="Animal name" placeholder="Animal name" bind:value={entry.addName} />
+                      <input type="text" aria-label="Character" placeholder="Character" bind:value={entry.addCharacter} />
                       <button type="button" class="rs-btn" data-testid="read-stable-add" onclick={() => addFromScreen(entry)}>Add from screen</button>
                     </div>
                     {#if entry.added}
@@ -218,7 +246,11 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                     <li class:ok={read.portrait.ok} class:bad={!read.portrait.ok}>{read.portrait.text}</li>
                   {/if}
                   {#if read.attributes.kind === 'filled'}
-                    <li class="ok">Attributes filled from the game</li>
+                    <li class="ok">
+                      Attributes filled from the game{#if read.attributes.capped.length > 0}<span class="rs-muted">
+                          ({read.attributes.capped.map(capitalize).join(', ')} shown as 100+ in game, saved as 100: edit if you know the exact value)</span
+                        >{/if}
+                    </li>
                   {:else if read.attributes.kind === 'match'}
                     <li class="ok">Attributes match the game</li>
                   {:else if read.attributes.kind === 'differ'}

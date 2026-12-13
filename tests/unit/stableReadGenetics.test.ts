@@ -96,13 +96,49 @@ describe('Read stable: Genetics window', () => {
     if (g?.kind !== 'unmatched' || !g.importable) return;
 
     tauri = false;
-    const added = await importFromScreen(g.importable, NAME);
+    const added = await importFromScreen(g.importable, NAME, 'Tester');
     expect(added.ok).toBe(true);
     await appState.loadPets();
     const pet = get(pets).find((p) => p.name === NAME);
     expect(pet?.species?.toLowerCase()).toBe('horse');
     expect((await loadMutations()).get(pet?.content_hash ?? '')?.genes).toEqual(['02A1']);
     expect(pet?.content_hash).toBe(await sha256Hex(pet?.genome_text ?? ''));
+    expect(pet?.genome_text).toContain('Character=Tester\n');
+  });
+
+  it('needs the owning character to add from the screen', async () => {
+    invoke.mockResolvedValueOnce(genetics(48, []));
+    const result = await readStable([], { portrait: false });
+    const g = result.ok ? result.read.genetics : null;
+    if (g?.kind !== 'unmatched' || !g.importable) throw new Error('expected an importable read');
+    tauri = false;
+    expect(await importFromScreen(g.importable, NAME, '  ')).toMatchObject({ ok: false });
+    await appState.loadPets();
+    expect(get(pets).some((p) => p.name === NAME)).toBe(false);
+  });
+
+  it("saves no mutations when the grid disagrees with the pet's gene file", async () => {
+    invoke.mockResolvedValueOnce(genetics(48, []));
+    const first = await readStable([], { portrait: false });
+    const g = first.ok ? first.read.genetics : null;
+    if (g?.kind !== 'unmatched' || !g.importable) throw new Error('expected an importable read');
+    tauri = false;
+    await importFromScreen(g.importable, NAME, 'Tester');
+    await appState.loadPets();
+    const added = get(pets).find((p) => p.name === NAME);
+    if (!added) throw new Error('expected the pet');
+    const before = (await loadMutations()).get(added.content_hash)?.genes;
+
+    // A covered symbol reads as '?' where the file has a known gene.
+    const misread = GENOME.map((r, i) => (i === 5 ? `??${r.slice(2)}` : r));
+    tauri = true;
+    invoke.mockResolvedValueOnce(genetics(48, [], misread));
+    const result = await readStable([added], { portrait: false });
+    const outcome = result.ok ? result.read.genetics : null;
+    expect(outcome?.kind).toBe('partial');
+    if (outcome?.kind === 'partial') expect(outcome.problems[0]).toMatch(/differ from the gene file/);
+    tauri = false;
+    expect((await loadMutations()).get(added.content_hash)?.genes).toEqual(before);
   });
 
   it('offers no import when a gene could not be read', async () => {

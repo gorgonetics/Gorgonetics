@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type GenomeSave,
   type HorseDescriptor,
+  lastLoginCharacter,
   pairSaves,
   parseChatLog,
   parseDescriptorBody,
@@ -237,5 +238,17 @@ describe('bee descriptors', () => {
     expect(recentViews(both, 'beewasp', now, 30_000)).toHaveLength(1);
     expect(recentViews(both, 'beewasp', now, 10_000)).toHaveLength(0);
     expect(recentViews(both, 'horse', now, 30_000)[0].species).toBe('horse');
+  });
+});
+
+describe('lastLoginCharacter', () => {
+  it('names the character of the last login, or null without one', () => {
+    const text = [
+      login('10:00:00', '11/29/2026 10:00:00'),
+      ownLoad('10:00:05'),
+      '[11:00:00] Logged in as character Second Alt. Time UTC=11/29/2026 11:00:00. Timezone Offset 00:00:00',
+    ].join('\n');
+    expect(lastLoginCharacter(text)).toBe('Second Alt');
+    expect(lastLoginCharacter(ownLoad('10:00:05'))).toBeNull();
   });
 });
