@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { fixBreedPrefix, matchPetName, type PanelLine, parseStablePanel } from '#lib/utils/stablePanel.js';
+import {
+  fixBreedPrefix,
+  matchPetName,
+  matchStablePet,
+  type PanelLine,
+  parseStablePanel,
+} from '#lib/utils/stablePanel.js';
 
 /** OCR output of real captures (2× panel crops), as `x, y, h, text`. */
 function lines(rows: [number, number, number, string][]): PanelLine[] {
@@ -155,5 +161,13 @@ describe('values OCR reads as letters', () => {
     ]);
     expect(p.attributes.temperament).toEqual({ value: 0, capped: false });
     expect(p.attributes.toughness).toEqual({ value: 1, capped: false });
+  });
+});
+
+describe('matchStablePet', () => {
+  it('prefers an exact owned name over a near stabled one', () => {
+    const near = { name: 'Bl M 14 28 38' };
+    const exact = { name: 'Bl M 14 28 30' };
+    expect(matchStablePet('Bl M 14 28 30', [near], [near, exact])).toBe(exact);
   });
 });

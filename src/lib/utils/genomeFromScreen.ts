@@ -1,6 +1,6 @@
 /**
  * Gene files rebuilt from the game's Genetics window, for players who cannot
- * save the file in game (saving it is VIP-only). The text is laid out byte
+ * save the file in game (saving it is VIP-only, per the project owner). The text is laid out byte
  * for byte as the game writes it, so its content hash, and the pet's
  * identity, are the same as if the file had been saved: a later real file
  * for the same animal (same character, same name) imports as the same pet.

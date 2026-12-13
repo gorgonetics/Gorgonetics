@@ -59,10 +59,15 @@ function chatFileName(d: Date): string {
   return `Chat-${p(d.getFullYear() % 100)}-${p(d.getMonth() + 1)}-${p(d.getDate())}.log`;
 }
 
+/** Looks can be recorded here: reading the game's logs is Windows-only for now. */
+export function canRecordLooks(): boolean {
+  return isTauri() && detectPlatform() === 'windows';
+}
+
 /** Read Player-prev.log and Player.log, the last four days of chat logs, and the gene files' times. */
 export async function readGameLogs(): Promise<LogsResult> {
   if (!isTauri()) return { ok: false, reason: 'Only available in the desktop app.' };
-  if (detectPlatform() !== 'windows') {
+  if (!canRecordLooks()) {
     return { ok: false, reason: 'Reading the game log is only supported on Windows for now.' };
   }
   const configured = await getConfiguredGameFolder();
@@ -172,7 +177,7 @@ export async function recordObservations(observations: readonly AppearanceObserv
   for (const o of observations) {
     const key = observationKey(o);
     if (existing.has(key)) {
-      // The player confirming a look Read stable stored as inferred.
+      // The player confirming a look stored as inferred (from a gene save).
       if (o.status === 'confirmed') {
         statements.push({
           sql: `UPDATE appearance_observations SET status = $status
@@ -248,7 +253,14 @@ export async function captureFromSaves(): Promise<{ stored: number } | { error: 
     if (breed) genomeBreeds[save.file] = breed;
   }
 
-  const pairs = pairSaves(descriptors, saves, { genomeSpecies, genomeBreeds });
+  // A file holds only its last save: an earlier save under the same name
+  // (another animal with that name, overwritten since) is not the genome
+  // now on disk, so only the newest save of each file is paired.
+  const newest = new Map<string, number>();
+  for (const save of saves) newest.set(save.file, Math.max(newest.get(save.file) ?? save.at, save.at));
+  const pairs = pairSaves(descriptors, saves, { genomeSpecies, genomeBreeds }).filter(
+    (p) => p.save.at === newest.get(p.save.file),
+  );
   const stored = await recordObservations(observationsFromPairs(pairs, hashOf));
   return { stored };
 }

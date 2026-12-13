@@ -11,7 +11,7 @@
  * - Attributes missing: no readings parsed from the name or entered by hand;
  *   open the pet to enter them.
  */
-import { pairOnScreen } from '#lib/services/appearanceService.js';
+import { canRecordLooks, pairOnScreen } from '#lib/services/appearanceService.js';
 import { observed, refreshObserved, screenshotOnRecord, screenshotPet } from '#lib/stores/appearance.js';
 import { pets } from '#lib/stores/pets.js';
 import { uiActions } from '#lib/stores/ui.js';
@@ -27,7 +27,8 @@ interface Props {
 
 const { onClose }: Props = $props();
 
-const lookQueue = $derived(needsAppearance($pets, $observed));
+// Looks need the game's logs, which are read on Windows only for now.
+const lookQueue = $derived(canRecordLooks() ? needsAppearance($pets, $observed) : []);
 const attrQueue = $derived(needsAttributes($pets));
 
 let busyId = $state<number | null>(null);
@@ -39,9 +40,10 @@ let choices = $state<Record<number, AnimalDescriptor[]>>({});
 async function onScreen(pet: Pet, chosenKey?: string): Promise<void> {
   busyId = pet.id;
   try {
-    // The animal is on screen now; after a "which one" answer it may not be.
-    const shot = !chosenKey && $screenshotOnRecord ? await screenshotPet(pet.id) : null;
     const result = await pairOnScreen(pet, chosenKey);
+    // The animal is still on screen (after a "which one" answer it may not
+    // be). No screenshot when pairing failed: retries would pile them up.
+    const shot = !chosenKey && $screenshotOnRecord && result.kind !== 'error' ? await screenshotPet(pet.id) : null;
     if (result.kind === 'stored') {
       const text = shot ? `Look recorded. ${shot.text}` : 'Look recorded.';
       outcome = { ...outcome, [pet.id]: { ok: !shot || shot.ok, text } };

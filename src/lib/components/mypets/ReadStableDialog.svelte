@@ -24,7 +24,9 @@ interface Props {
 
 const { onClose }: Props = $props();
 
-const SHORTCUT = 'CommandOrControl+Shift+G';
+// Control on every platform, so the key named in the dialog is the one
+// registered (and macOS's Cmd+Shift+G stays free).
+const SHORTCUT = 'Control+Shift+G';
 
 interface Entry {
   id: number;

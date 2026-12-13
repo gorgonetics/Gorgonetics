@@ -217,3 +217,24 @@ export function matchPetName<T extends { name: string }>(ocrName: string, candid
   if (scored.length > 1 && scored[1].d === scored[0].d) return null;
   return scored[0].p;
 }
+
+/**
+ * The pet a name read in the stable is: an exact name among stabled pets,
+ * then among all owned pets, and only then a near match (stabled first).
+ * A near stabled match must not beat an exact match elsewhere: the stabled
+ * flag can be stale.
+ */
+export function matchStablePet<T extends { name: string }>(
+  ocrName: string,
+  stabled: readonly T[],
+  owned: readonly T[],
+): T | null {
+  const key = nameKey(ocrName);
+  const exact = (list: readonly T[]) => list.filter((p) => nameKey(p.name ?? '') === key);
+  const inStable = exact(stabled);
+  if (inStable.length === 1) return inStable[0];
+  const inOwned = exact(owned);
+  if (inOwned.length === 1) return inOwned[0];
+  if (inStable.length > 1 || inOwned.length > 1) return null;
+  return matchPetName(ocrName, stabled) ?? matchPetName(ocrName, owned);
+}

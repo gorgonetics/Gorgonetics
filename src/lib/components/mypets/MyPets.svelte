@@ -22,6 +22,7 @@ import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import FilterBar from '#lib/components/shared/FilterBar.svelte';
 import PageHeader from '#lib/components/shared/PageHeader.svelte';
 import { isPlaceholderConfig } from '#lib/firebase.js';
+import { canRecordLooks } from '#lib/services/appearanceService.js';
 import { getSupportedSpecies, normalizeSpecies } from '#lib/services/configService.js';
 import { updatePet } from '#lib/services/petService.js';
 import { observed } from '#lib/stores/appearance.js';
@@ -196,7 +197,7 @@ let inGameOpen = $state(false);
 let readStableOpen = $state(false);
 const canReadStable = isTauri();
 const inGamePending = $derived(
-  (isTauri() ? needsAppearance($pets, $observed).length : 0) + needsAttributes($pets).length,
+  (canRecordLooks() ? needsAppearance($pets, $observed).length : 0) + needsAttributes($pets).length,
 );
 
 // Pets whose structured name was never read into their attributes. The

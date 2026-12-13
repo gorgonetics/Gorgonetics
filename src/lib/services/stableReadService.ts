@@ -29,6 +29,7 @@ import { sha256Hex } from '#lib/utils/hash.js';
 import {
   fixBreedPrefix,
   matchPetName,
+  matchStablePet,
   type PanelAttribute,
   type PanelLine,
   parseStablePanel,
@@ -204,7 +205,7 @@ async function applyGenetics(
   stabled: readonly Pet[],
 ): Promise<GeneticsOutcome> {
   g = { ...g, name: fixBreedPrefix(g.name) };
-  const pet = matchPetName(g.name, stabled) ?? matchPetName(g.name, owned);
+  const pet = matchStablePet(g.name, stabled, owned);
   if (!pet) {
     // Too few rows to tell the species: only horses have more than 10.
     const species = speciesForRows(g.genome.length) ?? (g.genome.length > GENOME_ROWS.beewasp ? 'horse' : null);
@@ -261,7 +262,7 @@ export async function screenCharacter(): Promise<string> {
 
 /**
  * Add a pet from a Genetics window read: the alternative to the gene file
- * for players who cannot save it (VIP-only in game). `name` is the animal's
+ * for players who cannot save it (VIP-only in game, per the project owner). `name` is the animal's
  * name as shown in game and `character` its owner; both go into the file,
  * so they must match the game exactly for a later real file to be
  * recognised as the same animal.
@@ -337,7 +338,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     return { ok: false, reason: 'Found the stable panel but could not read the name on it.' };
   }
 
-  const pet = matchPetName(fields.name, stabled) ?? matchPetName(fields.name, owned);
+  const pet = matchStablePet(fields.name, stabled, owned);
   const parent = (name: string | null) => (name ? matchPetName(name, owned) : null);
   const read: StableRead = {
     fields,

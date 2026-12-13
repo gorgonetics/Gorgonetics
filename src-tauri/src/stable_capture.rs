@@ -81,11 +81,8 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
     let x1 = ((label.x + unit * 46.0) as u32).min(frame.width());
     let y1 = ((label.y + unit * 44.0) as u32).min(frame.height());
     let panel = imageops::crop_imm(frame, x0, y0, x1 - x0, y1 - y0).to_image();
-    // OCR misreads this font at its native size ("100" as "m"); twice the
-    // size reads cleanly.
-    let big = panel;
-    let mut lines = ocr(&big)?;
-    recover_lone_values(&big, &mut lines);
+    let mut lines = ocr(&panel)?;
+    recover_lone_values(&panel, &mut lines);
 
     let portrait = match find_portrait(frame, &label) {
         Some((px, py, pw, ph)) => {
@@ -589,8 +586,9 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
     let mut text: Vec<TextLine> = ocr(&bar).ok()?;
     text.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
     let joined = text.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
-    let lower = joined.to_lowercase();
-    let after = lower.find("for").map(|i| &joined[i + 3..])?;
+    // ASCII lower-casing keeps every byte where it is, so the index found
+    // is valid in `joined` (full lower-casing can change byte lengths).
+    let after = joined.to_ascii_lowercase().find("for").map(|i| &joined[i + 3..])?;
     let name = after.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string();
     if name.is_empty() {
         return None;

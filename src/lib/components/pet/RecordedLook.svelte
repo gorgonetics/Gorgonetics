@@ -100,10 +100,11 @@ async function record(chosenKey?: string): Promise<void> {
   busy = true;
   message = null;
   try {
-    // The animal is on screen now; after a "which one" answer it may not be.
-    if (!chosenKey && $screenshotOnRecord) shotMessage = await screenshotPet(pet.id);
     const hadLook = looks.length > 0;
     const result = await pairOnScreen(pet, chosenKey, true);
+    // The animal is still on screen (after a "which one" answer it may not
+    // be). No screenshot when pairing failed: retries would pile them up.
+    if (!chosenKey && $screenshotOnRecord && result.kind !== 'error') shotMessage = await screenshotPet(pet.id);
     if (result.kind === 'stored') {
       choices = [];
       recording = false;
@@ -182,7 +183,7 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
           {#if sighting.ids.length > 1}
             seen {sighting.ids.length} times · last {when(sighting.lastSeen)}
           {:else}
-            {look.source === 'save' ? 'from a gene save' : look.status === 'confirmed' ? 'seen on screen' : 'read from the stable'} · {when(look.viewed_at)}
+            {look.source === 'save' ? 'from a gene save' : 'seen on screen'} · {when(look.viewed_at)}
           {/if}
         </span>
         <span class="rl-actions">

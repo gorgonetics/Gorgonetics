@@ -29,6 +29,25 @@ let backfillsDone = $state(false);
 let liveScanRunning = false;
 let pendingRescan = false;
 
+let captureRunning = false;
+let captureAgain = false;
+
+async function runCapture(): Promise<void> {
+  if (captureRunning) {
+    captureAgain = true;
+    return;
+  }
+  captureRunning = true;
+  try {
+    do {
+      captureAgain = false;
+      await captureAfterImport();
+    } while (captureAgain);
+  } finally {
+    captureRunning = false;
+  }
+}
+
 async function runLiveScan(): Promise<void> {
   // Drop into a queued state instead of starting a parallel scan —
   // a file written during a long scan would otherwise be missed
@@ -43,9 +62,11 @@ async function runLiveScan(): Promise<void> {
       pendingRescan = false;
       // autoScanGameFolder refreshes the pets store itself on a DB change (#253).
       await autoScanGameFolder();
-      // Pair what was just saved with the look viewed before it (§1a).
-      await captureAfterImport();
     } while (pendingRescan);
+    // Pair what was just saved with the look viewed before it (§1a). It
+    // re-reads the game logs, so it runs once after the scans, off the scan
+    // loop: a re-save of a known pet imports nothing but can still pair.
+    void runCapture();
   } catch (err) {
     console.warn('live game-folder scan failed:', err);
   } finally {
