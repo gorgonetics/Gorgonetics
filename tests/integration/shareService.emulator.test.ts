@@ -336,6 +336,10 @@ describe('firestore.rules — /pets metadata schema', () => {
     ['tags > 30 entries', { tags: Array.from({ length: 31 }, (_, i) => `t${i}`) }],
     ['non-string entry in tags', { tags: ['ok', 42] }],
     ['over-long tag entry (>64 chars)', { tags: ['x'.repeat(65)] }],
+    ['over-long tag after short ones', { tags: ['a', 'b', 'x'.repeat(65)] }],
+    ['a tag containing a NUL character', { tags: ['a\u0000b'] }],
+    ['a boolean in tags', { tags: [true] }],
+    ['a map in tags', { tags: ['ok', { a: 1 }] }],
     ['uploaderUid != null', { uploaderUid: 'someone' }],
     ['attribute above 100', { attributes: { ...validAttributes(), intelligence: 101 } }],
     ['attribute below 0', { attributes: { ...validAttributes(), toughness: -1 } }],
@@ -351,6 +355,12 @@ describe('firestore.rules — /pets metadata schema', () => {
     ['uppercase hex', 'A'.repeat(64)],
   ])('rejects /pets doc ID that does not match SHA-256 hex regex: %s', async (_label, badId) => {
     await expectRejected(batchWrite(badId));
+  });
+
+  it('accepts 30 tags of 64 characters, and none', async () => {
+    await batchWrite(VALID_DOC_ID, { tags: Array.from({ length: 30 }, (_, n) => `${n}`.padEnd(64, 'x')) });
+    await batchWrite('b'.repeat(64), { tags: [] });
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 
   it('accepts a fully valid batched payload', async () => {
@@ -589,12 +599,12 @@ function lookDoc(hash: string, override: Record<string, unknown> = {}) {
 const withoutBay = Object.fromEntries(Object.entries(HORSE_PARAMS).filter(([k]) => k !== 'bay'));
 
 describe('firestore.rules — mutations and parents on /pets', () => {
-  it('stays inside the rules budget: a correction with 22 tags, 64 mutations and both parents (23 is over)', async () => {
+  it('stays inside the rules budget: a correction with 30 tags, 64 mutations and both parents', async () => {
     await batchWrite(VALID_DOC_ID);
     await setDoc(doc(collection(db, META_COLLECTION)), {
       ...validMetadata(),
       contentHash: VALID_DOC_ID,
-      tags: Array.from({ length: 22 }, (_, n) => `${n}`.padEnd(64, 'x')),
+      tags: Array.from({ length: 30 }, (_, n) => `${n}`.padEnd(64, 'x')),
       mutations: Array.from({ length: 64 }, () => '01A1'),
       father: 'x'.repeat(100),
       mother: 'y'.repeat(100),
