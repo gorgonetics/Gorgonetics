@@ -54,7 +54,46 @@ const BEE = lines([
   [272, 924, 28, '62'],
 ]);
 
+/** A horse with Intelligence 0: OCR drops a lone "0"; the Rust side re-reads it (as "00", halved). */
+const HORSE_ZERO = lines([
+  [31, 31, 29, 'Name:'],
+  [31, 98, 30, 'Breed:'],
+  [30, 167, 36, 'Husbandry:'],
+  [28, 235, 31, 'Tamed:'],
+  [30, 304, 30, 'Stabled:'],
+  [272, 30, 28, 'Bl M 1413 254544023'],
+  [272, 98, 36, 'Blanketed (81)'],
+  [322, 168, 34, 'Horse - Registered'],
+  [272, 236, 28, 'Unknown'],
+  [272, 303, 35, '11/20/2026 00:10:41'],
+  [28, 374, 35, 'Temperament 14'],
+  [28, 441, 37, 'Toughness'],
+  [31, 510, 36, 'Ruggedness'],
+  [31, 578, 31, 'Enthusiasm'],
+  [31, 648, 30, 'Friendliness'],
+  [31, 717, 35, 'Intelligence'],
+  [29, 785, 36, 'Virility'],
+  [272, 444, 26, '13'],
+  [271, 512, 28, '25'],
+  [270, 582, 26, '45'],
+  [270, 650, 26, '44'],
+  [272, 787, 27, '23'],
+  [187, 866, 22, 'Rename'],
+  [616, 864, 24, 'Release'],
+  [790, 948, 25, 'Show Stats »'],
+  [1050, 866, 22, 'Genes'],
+  [235, 717, 35, '0'],
+]);
+
 describe('parseStablePanel', () => {
+  it('reads a single-digit value recovered for a lone glyph', () => {
+    const p = parseStablePanel(HORSE_ZERO);
+    expect(p.attributes.intelligence).toEqual({ value: 0, capped: false });
+    expect(p.attributes.toughness).toEqual({ value: 13, capped: false });
+    expect(p.attributes.virility).toEqual({ value: 23, capped: false });
+    expect(Object.keys(p.attributes)).toHaveLength(7);
+  });
+
   it('reads a horse panel, parents, inline values and capped values', () => {
     const p = parseStablePanel(HORSE);
     expect(p.name).toBe('Kb F 28 98 100 9883 26 25');

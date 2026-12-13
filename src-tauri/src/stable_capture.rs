@@ -79,7 +79,8 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
     // OCR misreads this font at its native size ("100" as "m"); twice the
     // size reads cleanly.
     let big = imageops::resize(&panel, panel.width() * 2, panel.height() * 2, imageops::FilterType::CatmullRom);
-    let lines = ocr(&big)?;
+    let mut lines = ocr(&big)?;
+    recover_lone_values(&big, &mut lines);
 
     let portrait = match find_portrait(frame, &label) {
         Some((px, py, pw, ph)) => {
@@ -173,6 +174,91 @@ pub fn portrait_difference(a: &RgbaImage, b: &RgbaImage) -> f32 {
         }
     }
     best
+}
+
+/// Attribute names on the stable panel (horse and bee/wasp).
+const ATTRIBUTE_WORDS: [&str; 9] = [
+    "temperament",
+    "ferocity",
+    "toughness",
+    "ruggedness",
+    "enthusiasm",
+    "friendliness",
+    "intelligence",
+    "virility",
+    "fertility",
+];
+
+/// Windows OCR drops a value that is a lone short glyph ("0" seen): an
+/// attribute label with no number beside it. Re-read just that value cell,
+/// on its own and larger, and add what it finds as a line.
+fn recover_lone_values(panel: &RgbaImage, lines: &mut Vec<TextLine>) {
+    let has_digit = |t: &str| t.chars().any(|c| c.is_ascii_digit());
+    let mut found = Vec::new();
+    for label in lines.iter() {
+        let word = label.text.trim().to_lowercase();
+        if !ATTRIBUTE_WORDS.contains(&word.as_str()) {
+            continue;
+        }
+        let beside = lines.iter().any(|l| has_digit(&l.text) && (l.y - label.y).abs() < label.h);
+        if beside {
+            continue;
+        }
+        // The value column starts where the other values do.
+        let column = lines
+            .iter()
+            .filter(|l| l.text.trim().chars().all(|c| c.is_ascii_digit() || c == '+') && has_digit(&l.text))
+            .map(|l| l.x)
+            .fold(f32::MAX, f32::min);
+        let x0 = if column < f32::MAX { column - label.h } else { label.x + label.w + label.h };
+        let (x0, y0) = (x0.max(0.0) as u32, (label.y - label.h * 0.5).max(0.0) as u32);
+        let w = ((label.h * 6.0) as u32).min(panel.width().saturating_sub(x0));
+        let h = ((label.h * 2.0) as u32).min(panel.height().saturating_sub(y0));
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let cell = imageops::crop_imm(panel, x0, y0, w, h).to_image();
+        // OCR ignores a single character standing alone (a clean "0" at any
+        // size reads as nothing). Trimmed to its glyph and written twice,
+        // "0" becomes "00", which it reads; the value is the first half.
+        let lit = |x: u32, y: u32| {
+            let p = cell.get_pixel(x, y);
+            (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3 > 140
+        };
+        let cols: Vec<u32> = (0..w).filter(|&x| (0..h).any(|y| lit(x, y))).collect();
+        let rws: Vec<u32> = (0..h).filter(|&y| (0..w).any(|x| lit(x, y))).collect();
+        let (Some(&gx0), Some(&gx1), Some(&gy0), Some(&gy1)) = (cols.first(), cols.last(), rws.first(), rws.last()) else {
+            continue;
+        };
+        let glyph = imageops::crop_imm(&cell, gx0, gy0, gx1 - gx0 + 1, gy1 - gy0 + 1).to_image();
+        let (gw, gh) = (glyph.width(), glyph.height());
+        let gap = (gw / 4).max(1);
+        let bg = *cell.get_pixel(0, 0);
+        let mut pair = RgbaImage::from_pixel(gw * 2 + gap + gh * 2, gh * 3, bg);
+        imageops::overlay(&mut pair, &glyph, gh as i64, gh as i64);
+        imageops::overlay(&mut pair, &glyph, (gh + gw + gap) as i64, gh as i64);
+        let big = imageops::resize(&pair, pair.width() * 3, pair.height() * 3, imageops::FilterType::CatmullRom);
+        if let Ok(read) = ocr(&big) {
+            // Without neighbours to give context, OCR reads digits as their
+            // look-alike letters ("00" as "oo").
+            let digits: String = read
+                .iter()
+                .flat_map(|l| l.text.chars())
+                .filter_map(|c| match c {
+                    'o' | 'O' => Some('0'),
+                    'l' | 'I' | 'i' | '|' => Some('1'),
+                    c if c.is_ascii_digit() => Some(c),
+                    _ => None,
+                })
+                .collect();
+            let half = digits.len() / 2;
+            // Two copies of one value: both halves must agree.
+            if digits.len() % 2 == 0 && half > 0 && digits[..half] == digits[half..] {
+                found.push(TextLine { text: digits[..half].to_string(), x: x0 as f32, y: label.y, w: w as f32, h: label.h });
+            }
+        }
+    }
+    lines.extend(found);
 }
 
 pub fn captures_dir(cache: PathBuf) -> PathBuf {
