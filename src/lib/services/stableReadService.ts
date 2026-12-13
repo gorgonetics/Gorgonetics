@@ -86,7 +86,9 @@ async function storePanel(hash: string, f: StablePanelFields): Promise<void> {
     father: f.father ?? '',
     mother: f.mother ?? '',
     breeder: f.breeder ?? '',
-    husbandry: f.husbandry ?? '',
+    // Pregnancy and similar status change too often for an occasional read
+    // to be worth keeping (Javier, 2026-12-13): the column stays empty.
+    husbandry: '',
     attributes: JSON.stringify(f.attributes),
     read_at: new Date().toISOString(),
   };

@@ -186,9 +186,6 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                       Parents: {read.fields.father ?? '?'}{read.father ? ' ✓' : ''} × {read.fields.mother ?? '?'}{read.mother ? ' ✓' : ''}
                     </li>
                   {/if}
-                  {#if read.fields.husbandry}
-                    <li class="rs-muted">{read.fields.husbandry}</li>
-                  {/if}
                 </ul>
               {/if}
             {/if}
