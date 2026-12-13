@@ -152,12 +152,11 @@ function readParent(raw: unknown): string | undefined {
   return name && name.length <= PARENT_MAX_LENGTH ? name : undefined;
 }
 
-/**
- * The extras on a /pets doc, each dropped when malformed. The look is not
- * among them: it lives in /looks (see firestore.rules).
- */
+/** The extras on a catalogue doc, each dropped when malformed. */
 export function readShareExtras(data: Record<string, unknown>): ShareExtras {
   const out: ShareExtras = {};
+  const appearance = cleanLook(data.appearance);
+  if (appearance) out.appearance = appearance;
   const mutations = readMutations(data.mutations);
   if (mutations) out.mutations = mutations;
   const father = readParent(data.father);
@@ -167,7 +166,7 @@ export function readShareExtras(data: Record<string, unknown>): ShareExtras {
   return out;
 }
 
-/** The /pets wire fields for `extras`: only the ones present, cleaned as on read; no look. */
+/** The wire fields for `extras`: only the ones present, cleaned as on read. */
 export function extrasPayload(extras: ShareExtras): Record<string, unknown> {
   return readShareExtras(extras as Record<string, unknown>) as Record<string, unknown>;
 }
@@ -212,17 +211,6 @@ export function sameShareExtras(a: ShareExtras, b: ShareExtras): boolean {
     a.father === b.father &&
     a.mother === b.mother
   );
-}
-
-/**
- * The look to publish, or null when the catalogue's is as good: no local
- * look, the same look, or a confirmed one published that `local` (only
- * inferred) must not replace.
- */
-export function lookToPublish(local: SharedLook | undefined, published: SharedLook | undefined): SharedLook | null {
-  if (!local) return null;
-  const next = mergeShareExtras({ appearance: local }, published ? { appearance: published } : {}).appearance;
-  return next && lookKey(next) !== lookKey(published) ? next : null;
 }
 
 /**

@@ -65,9 +65,10 @@ service cloud.firestore {
     // What the game showed the uploader about the animal (design
     // appearance-study-v1.md §4a), all optional. Rules have no loops, so
     // the mutation list is checked by size only; the client validates each
-    // gene id on read. The look has its own collection (/looks below).
+    // gene id on read.
     function isValidExtras(data) {
-      return (!('mutations' in data) || (data.mutations is list && data.mutations.size() <= 64))
+      return (!('appearance' in data) || isValidLook(data.appearance))
+        && (!('mutations' in data) || (data.mutations is list && data.mutations.size() <= 64))
         && (!('father' in data) || (data.father is string && data.father.size() <= 100))
         && (!('mother' in data) || (data.mother is string && data.mother.size() <= 100));
     }
@@ -80,7 +81,9 @@ service cloud.firestore {
     // (size plus hasAll), and each must be a number. The client publishes only those keys, so a
     // parameter a game update adds is left out until both lists gain it.
     function isValidLook(a) {
-      return a.status in ['confirmed', 'inferred']
+      return a is map
+        && a.keys().hasOnly(['species', 'breed', 'status', 'params'])
+        && a.status in ['confirmed', 'inferred']
         && ((a.species == 'horse' && a.breed is string && a.breed.size() <= 4 && isHorseLook(a.params))
           || (a.species == 'beewasp' && !('breed' in a) && isBeeLook(a.params)));
     }
@@ -240,7 +243,7 @@ service cloud.firestore {
                         'breed', 'breeder', 'notes', 'tags', 'attributes',
                         'schemaVersion', 'appVersion',
                         'uploadedAt', 'uploaderUid', 'contentHash',
-                        'mutations', 'father', 'mother'
+                        'appearance', 'mutations', 'father', 'mother'
                       ])
                  && (
                         (
@@ -264,31 +267,6 @@ service cloud.firestore {
                         )
                     );
 
-      allow update, delete: if false;
-    }
-
-    // Recorded looks (design appearance-study-v1.md §4a), one doc per
-    // published look, auto-ID with a `contentHash` back-reference like a
-    // correction. A doc of its own because checking every parameter costs
-    // ~700 of the 1000 expressions a rule may evaluate, too much to add to
-    // the /pets checks. Add-only; reads
-    // take the newest per hash. Only for a genome already published.
-    match /looks/{lookId} {
-      allow read: if true;
-      allow create: if request.resource.data.keys().hasOnly([
-                        'contentHash', 'species', 'breed', 'status', 'params',
-                        'schemaVersion', 'appVersion', 'uploadedAt', 'uploaderUid'
-                      ])
-                 && request.resource.data.contentHash is string
-                 && request.resource.data.contentHash.matches('^[a-f0-9]{64}$')
-                 && request.resource.data.schemaVersion is int
-                 && request.resource.data.appVersion is string
-                 && request.resource.data.appVersion.size() <= 32
-                 && request.resource.data.uploadedAt is timestamp
-                 && request.resource.data.uploadedAt == request.time
-                 && request.resource.data.uploaderUid == null
-                 && isValidLook(request.resource.data)
-                 && exists(/databases/$(db)/documents/genomes/$(request.resource.data.contentHash));
       allow update, delete: if false;
     }
 

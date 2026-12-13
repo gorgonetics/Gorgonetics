@@ -563,14 +563,6 @@ describe('shared looks, mutations and parents', () => {
     expect((await getSharedPet(pet.content_hash, db))?.appearance).toEqual(confirmed);
   });
 
-  it('a look goes to /looks, not onto the /pets doc', async () => {
-    const pet = await freshPet('X6');
-    await uploadPet(pet, db, { extras: { appearance: HORSE_LOOK } });
-    expect((await getDocs(query(collection(db, 'looks')))).size).toBe(1);
-    const meta = await getDocs(query(collection(db, META_COLLECTION)));
-    expect(meta.docs.every((d) => !('appearance' in d.data()))).toBe(true);
-  });
-
   it('an entry from an older app (no extras) does not hide earlier ones on read', async () => {
     const pet = await freshPet('X5');
     await uploadPet(pet, db, { extras: { mother: 'Mum' } });
@@ -583,28 +575,16 @@ describe('shared looks, mutations and parents', () => {
   });
 });
 
-/** A /looks doc for `hash`, valid unless overridden. */
-function lookDoc(hash: string, override: Record<string, unknown> = {}) {
-  return {
-    ...HORSE_LOOK,
-    contentHash: hash,
-    schemaVersion: 1,
-    appVersion: '0.13.0',
-    uploadedAt: serverTimestamp(),
-    uploaderUid: null,
-    ...override,
-  };
-}
-
 const withoutBay = Object.fromEntries(Object.entries(HORSE_PARAMS).filter(([k]) => k !== 'bay'));
 
-describe('firestore.rules — mutations and parents on /pets', () => {
-  it('stays inside the rules budget: a correction with 30 tags, 64 mutations and both parents', async () => {
+describe('firestore.rules — look, mutations and parents on /pets', () => {
+  it('stays inside the rules budget: a correction with 30 tags, a full look, 64 mutations and both parents', async () => {
     await batchWrite(VALID_DOC_ID);
     await setDoc(doc(collection(db, META_COLLECTION)), {
       ...validMetadata(),
       contentHash: VALID_DOC_ID,
       tags: Array.from({ length: 30 }, (_, n) => `${n}`.padEnd(64, 'x')),
+      appearance: HORSE_LOOK,
       mutations: Array.from({ length: 64 }, () => '01A1'),
       father: 'x'.repeat(100),
       mother: 'y'.repeat(100),
@@ -613,7 +593,6 @@ describe('firestore.rules — mutations and parents on /pets', () => {
   });
 
   it.each([
-    ['a look on the /pets doc (it has its own collection)', { appearance: HORSE_LOOK }],
     ['more than 64 mutations', { mutations: Array.from({ length: 65 }, () => '01A1') }],
     ['mutations not a list', { mutations: '01A1' }],
     ['an over-long father', { father: 'x'.repeat(101) }],
@@ -623,17 +602,11 @@ describe('firestore.rules — mutations and parents on /pets', () => {
   });
 });
 
-describe('firestore.rules — /looks', () => {
-  it('accepts a full horse look and a full bee look for a published genome', async () => {
-    await batchWrite(VALID_DOC_ID);
-    await setDoc(doc(collection(db, 'looks')), lookDoc(VALID_DOC_ID));
-    const { breed: _breed, ...bee } = lookDoc(VALID_DOC_ID, BEE_LOOK);
-    await setDoc(doc(collection(db, 'looks')), bee);
-    expect((await getDocs(query(collection(db, 'looks')))).size).toBe(2);
-  });
-
-  it('rejects a look for a genome that is not published', async () => {
-    await expectRejected(setDoc(doc(collection(db, 'looks')), lookDoc(VALID_DOC_ID)));
+describe('firestore.rules — the look on /pets', () => {
+  it('accepts a full horse look and a full bee look', async () => {
+    await batchWrite(VALID_DOC_ID, { appearance: HORSE_LOOK });
+    await batchWrite('b'.repeat(64), { appearance: BEE_LOOK });
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 
   it.each([
@@ -647,18 +620,11 @@ describe('firestore.rules — /looks', () => {
     ['a horse look with an over-long breed', { breed: 'Kurbone' }],
     ['a bee look with a breed', { ...BEE_LOOK, breed: 'Kb' }],
     ['an extra field', { viewedAt: 1 }],
-    ['an uploader id', { uploaderUid: 'someone' }],
-    ['a malformed contentHash', { contentHash: 'abc' }],
   ])('rejects %s', async (_label, override) => {
-    await batchWrite(VALID_DOC_ID);
-    await expectRejected(setDoc(doc(collection(db, 'looks')), lookDoc(VALID_DOC_ID, override)));
+    await expectRejected(batchWrite(VALID_DOC_ID, { appearance: { ...HORSE_LOOK, ...override } }));
   });
 
-  it('rejects updates and deletes', async () => {
-    await batchWrite(VALID_DOC_ID);
-    const ref = doc(collection(db, 'looks'));
-    await setDoc(ref, lookDoc(VALID_DOC_ID));
-    await expectRejected(setDoc(ref, lookDoc(VALID_DOC_ID, { status: 'inferred' })));
-    await expectRejected(deleteDoc(ref));
+  it('rejects a look that is not a map', async () => {
+    await expectRejected(batchWrite(VALID_DOC_ID, { appearance: 'breed=Kb;bay=1' }));
   });
 });

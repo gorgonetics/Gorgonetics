@@ -228,26 +228,20 @@ join on every read).
   before.
 - **Privacy.** No view time at all: the field holds only the look and its
   status. No character name beyond what the shared pet already carries.
-- **Decided (2026-12-13), as built.** The look is published as fields, in
-  its own add-only collection `/looks` (auto-ID, `contentHash` back-reference,
-  newest per hash wins): `species`, `breed` (horse code), `status`
-  (`confirmed`/`inferred`) and `params`, one number per parameter. The rules
-  require every parameter the game logs (54 horse, 18 bee/wasp), no other,
-  each a number. That check costs about 700 of the 1000 expressions a rule
-  may evaluate, so it cannot sit on the `/pets` doc: measured in the
-  emulator, a `/pets` correction already stops at 27 tags on main, and a
-  fully checked look on it fails even with none. A descriptor string with a
-  pattern check fitted on `/pets` but was rejected as a design (Javier).
-  Inferred looks are uploaded, never replacing a confirmed one. The `/pets`
-  docs carry `mutations` (gene ids, ≤ 64, checked per id by the reader) and
-  `father`/`mother`; a correction carries these forward, and the reader takes
-  each from the newest entry that has it. With auto-share on, Read stable
-  publishes right after a read; otherwise the next share does. Imported
-  community pets keep all of it locally (look source `community`), never over
-  the app's own.
-
-## 5. Risks
-
+- **Decided (2026-12-13), as built.** `appearance` on the `/pets` docs is a
+  map of fields, not a string (Javier): `species`, `breed` (horse code),
+  `status` (`confirmed`/`inferred`) and `params`, one number per parameter.
+  The rules require every parameter the game logs (54 horse, 18 bee/wasp),
+  no other, each a number. That costs about 700 of the 1000 expressions a
+  rule may evaluate; it fits since the tag check was made cheap (#646),
+  measured in the emulator with 30 tags, a full look, 64 mutations and both
+  parents on a correction. Inferred looks are uploaded, never replacing a
+  confirmed one. The same docs carry `mutations` (gene ids, ≤ 64, checked
+  per id by the reader) and `father`/`mother`. A correction carries all of
+  these forward, and the reader takes each from the newest entry that has
+  it. With auto-share on, Read stable publishes right after a read;
+  otherwise the next share does. Imported community pets keep them locally
+  (look source `community`), never over the app's own.
 - **Corpus size.** The attribute solver needed hundreds of horses for good
   coverage. One player pairs maybe 30–40. A full per-gene solve likely needs
   descriptors shared through the community catalogue — a sharing-schema change

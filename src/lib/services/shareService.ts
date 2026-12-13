@@ -70,13 +70,10 @@ import { isPermissionDenied } from '#lib/utils/error.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import { ATTRIBUTE_KEYS, carriesReadings, mergeCorrectionIdentity } from '#lib/utils/sharedPet.js';
 import {
-  cleanLook,
   extrasPayload,
   latestShareExtras,
-  lookToPublish,
   mergeShareExtras,
   readShareExtras,
-  type SharedLook,
   type ShareExtras,
   sameShareExtras,
 } from '#lib/utils/shareExtras.js';
@@ -86,8 +83,6 @@ const APP_VERSION = __APP_VERSION__;
 
 const META_COLLECTION = 'pets';
 const GENOME_COLLECTION = 'genomes';
-/** Recorded looks, add-only, newest per hash wins (see firestore.rules). */
-const LOOK_COLLECTION = 'looks';
 const DEFAULT_PAGE_SIZE = 50;
 const TAG_CAP = 30;
 const TAG_MAX_LEN = 64;
@@ -138,32 +133,7 @@ export async function uploadPet(
   // The look, mutations and parents recorded for this genome. Best-effort:
   // a failed local read publishes the metadata without them.
   const extras = opts.extras ?? (await loadShareExtras(pet.content_hash ?? '').catch(() => ({}) as ShareExtras));
-  const { appearance, ...petExtras } = extras;
-  const result = await uploadPetMetadata(pet, db, petExtras);
-  // The look goes to /looks once the genome is published (rules require it).
-  if (!appearance) return result;
-  const published = await latestLook(pet.content_hash, db);
-  const look = lookToPublish(appearance, published);
-  if (!look) return result;
-  await setDoc(doc(collection(db, LOOK_COLLECTION)), {
-    ...look,
-    contentHash: pet.content_hash,
-    schemaVersion: CURRENT_SCHEMA_VERSION,
-    appVersion: APP_VERSION,
-    uploadedAt: serverTimestamp(),
-    uploaderUid: null,
-  });
-  return { ...result, status: 'created' };
-}
-
-/** The newest valid look published for `contentHash`, if any. */
-async function latestLook(contentHash: string, db: Firestore): Promise<SharedLook | undefined> {
-  const snaps = await getDocs(query(collection(db, LOOK_COLLECTION), where('contentHash', '==', contentHash)));
-  for (const s of newestFirst(snaps.docs)) {
-    const look = cleanLook(s.data());
-    if (look) return look;
-  }
-  return undefined;
+  return uploadPetMetadata(pet, db, extras);
 }
 
 async function uploadPetMetadata(pet: Pet, db: Firestore, localExtras: ShareExtras): Promise<UploadResult> {
@@ -599,14 +569,12 @@ export async function listGenomes(
  * to retry or treat as broken. The two reads run in parallel.
  */
 export async function getSharedPet(contentHash: string, db: Firestore = defaultFirestore): Promise<SharedPet | null> {
-  const [baseSnap, genomeSnap, corrSnap, look] = await Promise.all([
+  const [baseSnap, genomeSnap, corrSnap] = await Promise.all([
     getDoc(doc(db, META_COLLECTION, contentHash)),
     getDoc(doc(db, GENOME_COLLECTION, contentHash)),
     // Correction docs carry the hash as a field (equality query, no
     // composite index needed); the base doc's ID is the hash.
     getDocs(query(collection(db, META_COLLECTION), where('contentHash', '==', contentHash))),
-    // A failed look read must not fail the fetch.
-    latestLook(contentHash, db).catch(() => undefined),
   ]);
 
   const metaSnaps = [...(baseSnap.exists() ? [baseSnap] : []), ...corrSnap.docs];
@@ -625,7 +593,6 @@ export async function getSharedPet(contentHash: string, db: Firestore = defaultF
   // Each extra from the newest entry carrying it: a correction from an app
   // that predates a field must not hide what an earlier entry published.
   pet = { ...pet, ...latestShareExtras(newestFirst(metaSnaps).map((s) => readShareExtras(s.data() ?? {}))) };
-  if (look) pet.appearance = look;
   pet.contentHash = contentHash;
   const genomeData = genomeSnap.exists() ? (genomeSnap.data().genomeData as unknown) : undefined;
   pet.genomeData = typeof genomeData === 'string' ? genomeData : undefined;
