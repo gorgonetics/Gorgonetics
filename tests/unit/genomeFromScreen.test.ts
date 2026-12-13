@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildGenomeFile,
   characterOf,
+  GENOME_LAYOUT,
+  genomeProblems,
   genomeRows,
   isCompleteGenome,
   speciesForRows,
@@ -32,11 +34,27 @@ describe('gene file from the Genetics window', () => {
   }
 
   it('refuses a grid with an unread gene or the wrong row count', () => {
-    const rows = Array.from({ length: 10 }, () => 'DRxD');
+    const rows = GENOME_LAYOUT.beewasp.map((n) => 'D'.repeat(n));
+    const first = (r: string) => [r + rows[0].slice(r.length), ...rows.slice(1)];
     expect(isCompleteGenome(rows, 'beewasp')).toBe(true);
-    expect(isCompleteGenome(['DR?D', ...rows.slice(1)], 'beewasp')).toBe(true);
-    expect(isCompleteGenome(['DR_D', ...rows.slice(1)], 'beewasp')).toBe(false);
+    expect(isCompleteGenome(first('DR?D'), 'beewasp')).toBe(true);
+    expect(isCompleteGenome(first('DR_D'), 'beewasp')).toBe(false);
     expect(isCompleteGenome(rows.slice(1), 'beewasp')).toBe(false);
+    expect(isCompleteGenome([rows[0].slice(1), ...rows.slice(1)], 'beewasp')).toBe(false);
+    expect(genomeProblems([rows[0].slice(5), ...rows.slice(1)], 'beewasp')).toEqual(['row 1 is cut off']);
     expect(speciesForRows(30)).toBeNull();
+  });
+});
+
+describe('genome layout', () => {
+  it('matches the sample files row for row', () => {
+    for (const [file, species] of [
+      ['Genes_SampleHorse.txt', 'horse'],
+      ['Genes_SampleFaeBee.txt', 'beewasp'],
+    ] as const) {
+      const rows = genomeRows(readFileSync(`data/${file}`, 'utf8'));
+      expect(rows.map((r) => r.length)).toEqual(GENOME_LAYOUT[species]);
+      expect(genomeProblems(rows, species)).toEqual([]);
+    }
   });
 });

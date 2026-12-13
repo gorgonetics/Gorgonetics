@@ -172,6 +172,19 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
               <p class="rs-bad">{entry.error}</p>
             {:else if entry.read}
               {@const read = entry.read}
+              {@const gridProblems = read.genetics?.kind === 'partial' || read.genetics?.kind === 'unmatched' ? read.genetics.problems : []}
+              {#if read.panelProblems.length > 0 || gridProblems.length > 0}
+                <div class="rs-warn" role="alert" data-testid="read-stable-warning">
+                  <b>Part of the screen could not be read.</b>
+                  {#if read.panelProblems.length > 0}
+                    <span>Stable panel: {read.panelProblems.join('; ')}. Attributes were not filled.</span>
+                  {/if}
+                  {#if gridProblems.length > 0}
+                    <span>Genetics window: {gridProblems.join('; ')}. Mutations were not saved{read.pet ? '' : ' and the animal cannot be added from it'}.</span>
+                  {/if}
+                  <span class="rs-muted">Make sure the whole panel and grid are on screen with nothing over them (enlarge or move the windows), then read again.</span>
+                </div>
+              {/if}
               {#if !read.pet}
                 {#if read.genetics?.kind === 'unmatched' && read.genetics.importable}
                   {#if entry.added?.ok}
@@ -191,7 +204,7 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                     {/if}
                   {/if}
                 {:else if read.genetics?.kind === 'unmatched'}
-                  <p class="rs-muted">Part of the Genetics grid could not be read. Move anything covering it and read again, or save its gene file in game.</p>
+                  <p class="rs-muted">Read it again once the whole Genetics grid is visible, or save its gene file in game.</p>
                 {:else}
                   <p class="rs-muted">Open its Genes window beside the panel and read again to add it from the screen, or save its gene file in game.</p>
                 {/if}
@@ -238,7 +251,7 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                       <li class="bad">The Genetics window does not match this pet's imported genes: check it is the same animal</li>
                     {/if}
                   {:else if read.genetics?.kind === 'partial'}
-                    <li class="bad">Genetics window partly hidden ({read.genetics.rows} of {read.genetics.expected} rows): mutations not saved</li>
+                    <li class="bad">Mutations not saved (see above)</li>
                   {:else if read.genetics?.kind === 'unmatched'}
                     <li class="bad">Genetics window shows “{read.genetics.name}”, which matches no pet</li>
                   {/if}
@@ -374,6 +387,22 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
   .rs-mutated {
     color: var(--error-text);
     font-weight: 600;
+  }
+
+  .rs-warn {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3xs);
+    margin-bottom: var(--space-xs);
+    padding: var(--space-xs) var(--space-sm);
+    border-radius: 6px;
+    background: var(--warning-bg);
+    color: var(--warning-text);
+    font-size: 12px;
+  }
+
+  .rs-warn .rs-muted {
+    margin: 0;
   }
 
   .rs-add {

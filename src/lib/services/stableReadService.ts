@@ -17,6 +17,7 @@ import {
   buildGenomeFile,
   characterOf,
   GENOME_ROWS,
+  genomeProblems,
   genomeRows,
   isCompleteGenome,
   type ScreenSpecies,
@@ -57,6 +58,23 @@ export interface StableRead {
   mother: Pet | null;
   /** The Genetics window, when it was on screen. */
   genetics: GeneticsOutcome | null;
+  /** Parts of the stable panel that could not be read (cut off, covered). */
+  panelProblems: string[];
+}
+
+/** The attributes the stable panel lists per species (horse "Fertility" is virility). */
+const PANEL_ATTRIBUTES: Record<string, readonly string[]> = {
+  horse: ['temperament', 'toughness', 'ruggedness', 'enthusiasm', 'friendliness', 'intelligence', 'virility'],
+  beewasp: ['ferocity', 'toughness', 'ruggedness', 'enthusiasm', 'friendliness', 'intelligence', 'virility'],
+};
+
+function panelProblems(pet: Pet, fields: StablePanelFields): string[] {
+  const species = appearanceSpecies(pet.species);
+  const expected = species ? PANEL_ATTRIBUTES[species] : [];
+  const missing = expected.filter((a) => !(a in fields.attributes));
+  if (missing.length === 0) return [];
+  if (missing.length === expected.length) return ['no attributes visible on the stable panel'];
+  return [`attributes not visible: ${missing.join(', ')}`];
 }
 
 /** A complete grid read off screen, ready to add as a pet. */
@@ -70,8 +88,9 @@ export type GeneticsOutcome =
   /** `sameAsFile`: the grid agrees with the pet's imported genome (null: no genome text to compare). */
   | { kind: 'stored'; pet: Pet; mutated: string[]; sameAsFile: boolean | null }
   /** `importable` when the grid was read in full, so the pet can be added from the screen. */
-  | { kind: 'unmatched'; name: string; importable: ScreenGenome | null }
-  | { kind: 'partial'; pet: Pet; rows: number; expected: number };
+  | { kind: 'unmatched'; name: string; importable: ScreenGenome | null; problems: string[] }
+  /** The window was there but not all of the grid could be read. */
+  | { kind: 'partial'; pet: Pet; problems: string[] };
 
 interface GeneticsCapture {
   name: string;
@@ -171,16 +190,20 @@ async function applyGenetics(
 ): Promise<GeneticsOutcome> {
   const pet = matchPetName(g.name, stabled) ?? matchPetName(g.name, owned);
   if (!pet) {
-    const species = speciesForRows(g.genome.length);
+    // Too few rows to tell the species: only horses have more than 10.
+    const species = speciesForRows(g.genome.length) ?? (g.genome.length > GENOME_ROWS.beewasp ? 'horse' : null);
+    const problems = species ? genomeProblems(g.genome, species) : genomeProblems(g.genome, 'beewasp');
     const importable =
-      species && isCompleteGenome(g.genome, species) ? { species, rows: g.genome, mutated: g.mutated } : null;
-    return { kind: 'unmatched', name: g.name, importable };
+      species && problems.length === 0 && isCompleteGenome(g.genome, species)
+        ? { species, rows: g.genome, mutated: g.mutated }
+        : null;
+    return { kind: 'unmatched', name: g.name, importable, problems };
   }
   const species = appearanceSpecies(pet.species);
-  const expected = species ? GENOME_ROWS[species] : g.rows;
-  // A grid cut off (another window over it) would miss mutations: store
-  // nothing rather than a wrong "none".
-  if (g.rows !== expected) return { kind: 'partial', pet, rows: g.rows, expected };
+  // A grid cut off or covered would miss mutations: store nothing rather
+  // than a wrong "none".
+  const problems = species ? genomeProblems(g.genome, species) : [];
+  if (problems.length > 0) return { kind: 'partial', pet, problems };
   await storeMutations(pet.content_hash, g.mutated);
   const text = await findPetGenomeTextByHash(pet.content_hash);
   const sameAsFile = text ? genomeRows(text).join('|') === g.genome.join('|') : null;
@@ -258,6 +281,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
         father: null,
         mother: null,
         genetics,
+        panelProblems: [],
       };
       return { ok: true, read };
     }
@@ -275,6 +299,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     father: parent(fields.father),
     mother: parent(fields.mother),
     genetics,
+    panelProblems: [],
   };
   if (!pet) return { ok: true, read };
 
@@ -298,11 +323,14 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     read.portrait = { ok: false, text: 'Could not find the portrait box on the panel.' };
   }
 
-  if (!pet.attributes_measured && Object.keys(fields.attributes).length > 0) {
+  read.panelProblems = panelProblems(pet, fields);
+  // Fill only from a complete set: filling marks the pet as measured, which
+  // would hide the missing ones. A partial set is still compared.
+  if (!pet.attributes_measured && Object.keys(fields.attributes).length > 0 && read.panelProblems.length === 0) {
     const values = Object.fromEntries(Object.entries(fields.attributes).map(([k, a]) => [k, a.value]));
     await appState.updatePet(pet.id, { attributes: values });
     read.attributes = { kind: 'filled' };
-  } else {
+  } else if (pet.attributes_measured) {
     read.attributes = compareAttributes(pet, fields.attributes);
   }
 

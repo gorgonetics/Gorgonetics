@@ -31,7 +31,8 @@ const pet = {
   attributes_measured: 1,
 } as unknown as Pet;
 
-const GENOME = Array.from({ length: 48 }, (_, i) => (i % 2 ? 'DRxDRRDD' : 'xRDD'));
+const { GENOME_LAYOUT } = await import('#lib/utils/genomeFromScreen.js');
+const GENOME = GENOME_LAYOUT.horse.map((n, i) => 'DRxR?D'.repeat(10).slice(i % 3, (i % 3) + n));
 
 function genetics(rows: number, mutated: string[], genome: string[] = GENOME.slice(0, rows)) {
   return { lines: [], portrait: null, genetics: { name: NAME, mutated, rows, columns: 48, symbols: 1521, genome } };
@@ -71,7 +72,10 @@ describe('Read stable: Genetics window', () => {
   it('stores nothing when part of the grid is hidden', async () => {
     invoke.mockResolvedValueOnce(genetics(30, []));
     const result = await readStable([pet], { portrait: false });
-    expect(result.ok && result.read.genetics).toMatchObject({ kind: 'partial', rows: 30, expected: 48 });
+    expect(result.ok && result.read.genetics).toMatchObject({
+      kind: 'partial',
+      problems: ['30 of 48 chromosome rows are visible'],
+    });
     tauri = false;
     expect((await loadMutations()).size).toBe(0);
   });
@@ -105,5 +109,33 @@ describe('Read stable: Genetics window', () => {
     invoke.mockResolvedValueOnce(genetics(48, [], ['DR_D', ...GENOME.slice(1)]));
     const result = await readStable([], { portrait: false });
     expect(result.ok && result.read.genetics).toMatchObject({ kind: 'unmatched', importable: null });
+  });
+
+  it('does not save mutations from a grid cut off at the right or covered', async () => {
+    const cut = GENOME.map((r) => r.slice(0, 29));
+    invoke.mockResolvedValueOnce(genetics(48, [], cut));
+    const a = await readStable([pet], { portrait: false });
+    expect(a.ok && a.read.genetics).toMatchObject({ kind: 'partial' });
+    expect(a.ok && a.read.genetics?.kind === 'partial' && a.read.genetics.problems[0]).toMatch(/cut off/);
+
+    const covered = GENOME.map((r, i) => (i === 3 ? `__${r.slice(2)}` : r));
+    invoke.mockResolvedValueOnce(genetics(48, [], covered));
+    const b = await readStable([], { portrait: false });
+    expect(b.ok && b.read.genetics).toMatchObject({
+      kind: 'unmatched',
+      importable: null,
+      problems: ['2 genes could not be read (something covering the grid?)'],
+    });
+    tauri = false;
+    expect((await loadMutations()).size).toBe(0);
+  });
+
+  it('reports a Genetics window whose grid could not be found', async () => {
+    invoke.mockResolvedValueOnce(genetics(0, [], []));
+    const result = await readStable([pet], { portrait: false });
+    expect(result.ok && result.read.genetics).toMatchObject({
+      kind: 'partial',
+      problems: ['the gene grid could not be found in the Genetics window'],
+    });
   });
 });

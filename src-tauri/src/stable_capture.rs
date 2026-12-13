@@ -322,6 +322,19 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
     if name.is_empty() {
         return None;
     }
+    // The window is there; a grid that cannot be made out (covered, off
+    // screen) still reports the window, with no rows, so the app can say so.
+    Some(read_grid(frame, title, unit, name.clone()).unwrap_or(GeneticsRead {
+        name,
+        mutated: Vec::new(),
+        rows: 0,
+        columns: 0,
+        symbols: 0,
+        genome: Vec::new(),
+    }))
+}
+
+fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Option<GeneticsRead> {
     let (x0, y0) = (title.x.max(0.0) as u32, (title.y + unit * 2.0) as u32);
     let (x1, y1) = (frame.width(), frame.height());
     if y0 >= y1 || x0 >= x1 {
