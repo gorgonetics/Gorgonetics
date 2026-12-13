@@ -1,3 +1,5 @@
+pub mod stable_capture;
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -435,22 +437,7 @@ async fn capture_game_window(app: tauri::AppHandle, pet_id: i64) -> Result<GameC
         .join("images")
         .join(pet_id.to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        let windows = xcap::Window::all().map_err(|e| format!("could not list windows: {e}"))?;
-        let mut candidates: Vec<(bool, String, xcap::Window)> = Vec::new();
-        for w in windows {
-            let title = w.title().unwrap_or_default();
-            if !title.to_lowercase().contains("project gorgon") || w.is_minimized().unwrap_or(true) {
-                continue;
-            }
-            candidates.push((title.trim() == "Project Gorgon", title, w));
-        }
-        candidates.sort_by_key(|(exact, _, _)| !*exact);
-        let Some((_, title, window)) = candidates.into_iter().next() else {
-            return Err("No visible Project Gorgon window found. Is the game running and not minimised?".into());
-        };
-        let image = window
-            .capture_image()
-            .map_err(|e| format!("could not capture the game window: {e}"))?;
+        let image = stable_capture::capture_game()?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -460,10 +447,36 @@ async fn capture_game_window(app: tauri::AppHandle, pet_id: i64) -> Result<GameC
         image
             .save(dir.join(&filename))
             .map_err(|e| format!("could not save the screenshot: {e}"))?;
-        Ok(GameCapture { filename, window: title })
+        Ok(GameCapture { filename, window: "Project Gorgon".into() })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Capture the game and read the stable panel: the text lines and a cropped
+/// portrait, kept in the cache's captures folder until attached to a pet.
+#[tauri::command]
+async fn read_stable_panel(app: tauri::AppHandle) -> Result<stable_capture::StablePanel, String> {
+    let captures = stable_capture::captures_dir(app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    tauri::async_runtime::spawn_blocking(move || stable_capture::read_stable_panel(&captures))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Move a capture from `read_stable_panel` into a pet's image folder.
+#[tauri::command]
+fn attach_capture(app: tauri::AppHandle, pet_id: i64, name: String) -> Result<String, String> {
+    if pet_id <= 0 {
+        return Err("invalid pet id".into());
+    }
+    let captures = stable_capture::captures_dir(app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    let images = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("images")
+        .join(pet_id.to_string());
+    stable_capture::attach(&captures, &images, &name)
 }
 #[tauri::command]
 fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
@@ -526,6 +539,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             db_execute_transaction,
             capture_game_window,
+            read_stable_panel,
+            attach_capture,
             write_zip,
             backup_before_update,
             get_update_backup,

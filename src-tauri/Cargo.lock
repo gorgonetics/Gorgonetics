@@ -1656,6 +1656,7 @@ dependencies = [
  "tauri-plugin-sql",
  "tauri-plugin-updater",
  "tokio",
+ "windows",
  "xcap",
  "zip",
 ]
