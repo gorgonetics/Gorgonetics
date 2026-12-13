@@ -603,6 +603,11 @@ describe('firestore.rules — look, mutations and parents on /pets', () => {
 });
 
 describe('firestore.rules — the look on /pets', () => {
+  it('accepts parameters in any order', async () => {
+    const shuffled = Object.fromEntries(Object.entries(HORSE_PARAMS).reverse());
+    await batchWrite(VALID_DOC_ID, { appearance: { ...HORSE_LOOK, params: shuffled } });
+  });
+
   it('accepts a full horse look and a full bee look', async () => {
     await batchWrite(VALID_DOC_ID, { appearance: HORSE_LOOK });
     await batchWrite('b'.repeat(64), { appearance: BEE_LOOK });
@@ -614,6 +619,11 @@ describe('firestore.rules — the look on /pets', () => {
     ['a missing parameter', { params: withoutBay }],
     ['a bee parameter on a horse', { params: { ...withoutBay, bodycolorh: 1 } }],
     ['a non-number parameter', { params: { ...HORSE_PARAMS, bay: '57' } }],
+    ['a boolean parameter', { params: { ...HORSE_PARAMS, bay: true } }],
+    ['a null parameter', { params: { ...HORSE_PARAMS, bay: null } }],
+    ['a list parameter', { params: { ...HORSE_PARAMS, bay: [1] } }],
+    ['a map parameter', { params: { ...HORSE_PARAMS, bay: { a: 1 } } }],
+    ['a string with commas', { params: { ...HORSE_PARAMS, bay: '1,2' } }],
     ['params not a map', { params: 'bay=1' }],
     ['an unknown status', { status: 'guessed' }],
     ['an unknown species', { species: 'dragon' }],
