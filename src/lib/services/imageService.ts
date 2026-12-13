@@ -248,3 +248,8 @@ export async function captureGameScreenshot(petId: number): Promise<{ image: Pet
   const image = await insertImageRecord(petId, shot.filename, `Game screenshot ${new Date().toLocaleString()}`);
   return { image, window: shot.window };
 }
+
+/** Record an image a Rust command already wrote into the pet's image folder. */
+export function addCapturedImage(petId: number, filename: string, originalName: string): Promise<PetImage> {
+  return insertImageRecord(petId, filename, originalName);
+}

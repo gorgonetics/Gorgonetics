@@ -14,6 +14,7 @@ import GenomeGridDiff from '#lib/components/comparison/GenomeGridDiff.svelte';
 import FreeSlotsDialog from '#lib/components/mypets/FreeSlotsDialog.svelte';
 import InGameTodoDialog from '#lib/components/mypets/InGameTodoDialog.svelte';
 import NameBackfillDialog from '#lib/components/mypets/NameBackfillDialog.svelte';
+import ReadStableDialog from '#lib/components/mypets/ReadStableDialog.svelte';
 import Roster from '#lib/components/mypets/Roster.svelte';
 import PetVisualization from '#lib/components/pet/PetVisualization.svelte';
 import DetailOverlay from '#lib/components/shared/DetailOverlay.svelte';
@@ -191,6 +192,9 @@ let freeSlotsOpen = $state(false);
 // Stabled animals that need the player in the game: a look to record (desktop
 // only, it reads the game log) or attributes to enter. See InGameTodoDialog.
 let inGameOpen = $state(false);
+// Read stable: OCR of the game's stable panel, Windows desktop only.
+let readStableOpen = $state(false);
+const canReadStable = isTauri() && typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent);
 const inGamePending = $derived(
   (isTauri() ? needsAppearance($pets, $observed).length : 0) + needsAttributes($pets).length,
 );
@@ -358,6 +362,15 @@ const canShareAll = $derived(!isPlaceholderConfig && shareablePets.length > 0);
           onclick={() => { freeSlotsOpen = true; }}
         >🏠 Free up slots</button>
       {/if}
+      {#if canReadStable}
+        <button
+          type="button"
+          class="act-btn"
+          data-testid="mypets-read-stable"
+          title="Read animals from the game's stable panel: look, portrait, attributes and parents"
+          onclick={() => { readStableOpen = true; }}
+        >📷 Read stable</button>
+      {/if}
       {#if isTauri() && (inGamePending > 0 || inGameOpen)}
         <button
           type="button"
@@ -414,6 +427,10 @@ const canShareAll = $derived(!isPlaceholderConfig && shareablePets.length > 0);
       {/if}
     </div>
   </div>
+
+  {#if readStableOpen}
+    <ReadStableDialog onClose={() => { readStableOpen = false; }} />
+  {/if}
 
   {#if inGameOpen}
     <InGameTodoDialog onClose={() => { inGameOpen = false; }} />

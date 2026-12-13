@@ -1,0 +1,324 @@
+<script lang="ts">
+/**
+ * Read stable — walk the game's stable and let the app read each animal
+ * (design `appearance-study-v1.md` §1c). With the dialog open, Ctrl+Shift+G
+ * works while the game has focus: select an animal in View Stable, press it,
+ * select the next. Each read records the look, saves a portrait, fills or
+ * checks the attributes, and keeps the parents. See stableReadService.
+ */
+import { onDestroy, onMount } from 'svelte';
+import { readStable, type StableRead } from '#lib/services/stableReadService.js';
+import { refreshObserved, screenshotOnRecord } from '#lib/stores/appearance.js';
+import { appState, pets } from '#lib/stores/pets.js';
+import { focusTrap } from '#lib/utils/focusTrap.js';
+import { capitalize } from '#lib/utils/string.js';
+
+interface Props {
+  onClose: () => void;
+}
+
+const { onClose }: Props = $props();
+
+const SHORTCUT = 'CommandOrControl+Shift+G';
+
+interface Entry {
+  id: number;
+  at: Date;
+  read?: StableRead;
+  error?: string;
+  applied?: boolean;
+}
+
+let entries = $state<Entry[]>([]);
+let busy = $state(false);
+let shortcutError = $state<string | null>(null);
+let nextId = 0;
+
+async function readNow(): Promise<void> {
+  if (busy) return;
+  busy = true;
+  const id = nextId++;
+  try {
+    const result = await readStable($pets, { portrait: $screenshotOnRecord });
+    const entry: Entry = result.ok
+      ? { id, at: new Date(), read: result.read }
+      : { id, at: new Date(), error: result.reason };
+    entries = [entry, ...entries].slice(0, 30);
+    await refreshObserved();
+  } catch (err) {
+    entries = [{ id, at: new Date(), error: String(err) }, ...entries];
+  } finally {
+    busy = false;
+  }
+}
+
+async function useGameValues(entry: Entry): Promise<void> {
+  const read = entry.read;
+  if (!read?.pet) return;
+  const values = Object.fromEntries(Object.entries(read.fields.attributes).map(([k, a]) => [k, a.value]));
+  await appState.updatePet(read.pet.id, { attributes: values });
+  entries = entries.map((e) => (e.id === entry.id ? { ...e, applied: true } : e));
+}
+
+onMount(async () => {
+  try {
+    const { register } = await import('@tauri-apps/plugin-global-shortcut');
+    await register(SHORTCUT, (event) => {
+      if (event.state === 'Pressed') void readNow();
+    });
+  } catch (err) {
+    shortcutError = `The Ctrl+Shift+G shortcut is unavailable (${String(err)}). Use Read now instead.`;
+  }
+});
+
+onDestroy(() => {
+  void import('@tauri-apps/plugin-global-shortcut').then(({ unregister }) => unregister(SHORTCUT)).catch(() => {});
+});
+
+function lookText(read: StableRead): { ok: boolean; text: string } | null {
+  const l = read.look;
+  if (!l) return null;
+  if (l.kind === 'stored') return { ok: true, text: 'Look recorded' };
+  if (l.kind === 'choose') return { ok: false, text: 'Several animals loaded: record its look from the pet page' };
+  return { ok: false, text: l.reason };
+}
+</script>
+
+<div
+  class="modal-backdrop"
+  onclick={onClose}
+  onkeydown={(e) => {
+    if (e.key === 'Escape') onClose();
+  }}
+  role="presentation"
+>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    class="dialog rs-dialog"
+    role="dialog"
+    aria-label="Read stable"
+    aria-modal="true"
+    tabindex="-1"
+    use:focusTrap
+    data-testid="read-stable-dialog"
+    onclick={(e) => e.stopPropagation()}
+    onkeydown={(e) => {
+      if (e.key === 'Escape') onClose();
+    }}
+  >
+    <div class="dialog-header">
+      <h3>Read stable</h3>
+      <button type="button" class="close-btn" aria-label="Close" onclick={onClose}>✕</button>
+    </div>
+
+    <div class="dialog-body">
+      <ol class="rs-steps">
+        <li>In game, open <b>View Stable</b> and select an animal.</li>
+        <li>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> (works while the game is in front), then select the next one.</li>
+      </ol>
+      <p class="rs-muted">
+        Each read records the animal's look, fills its attributes if it has none (or shows where they differ), and keeps
+        its parents. Keep this dialog open while you go.
+      </p>
+      {#if shortcutError}
+        <p class="rs-bad">{shortcutError}</p>
+      {/if}
+      <div class="rs-row">
+        <button type="button" class="btn btn-primary" data-testid="read-stable-now" disabled={busy} onclick={readNow}>
+          {busy ? 'Reading…' : 'Read now'}
+        </button>
+        <label class="rs-check">
+          <input type="checkbox" bind:checked={$screenshotOnRecord} />
+          Save the portrait to the pet's gallery
+        </label>
+      </div>
+
+      <ul class="rs-list">
+        {#each entries as entry (entry.id)}
+          <li class="rs-card" data-testid="read-stable-entry">
+            <div class="rs-head">
+              <span class="rs-name">
+                {#if entry.read?.pet}
+                  {entry.read.pet.name}
+                {:else if entry.read}
+                  No pet named “{entry.read.fields.name}”
+                {:else}
+                  Could not read
+                {/if}
+              </span>
+              <span class="rs-muted">{entry.at.toLocaleTimeString()}</span>
+            </div>
+
+            {#if entry.error}
+              <p class="rs-bad">{entry.error}</p>
+            {:else if entry.read}
+              {@const read = entry.read}
+              {#if !read.pet}
+                <p class="rs-muted">Import its genes first (Genes → Save in game), then read it again.</p>
+              {:else}
+                <ul class="rs-facts">
+                  {#if lookText(read)}
+                    {@const look = lookText(read)}
+                    <li class:ok={look?.ok} class:bad={!look?.ok}>{look?.text}</li>
+                  {/if}
+                  {#if read.portrait}
+                    <li class:ok={read.portrait.ok} class:bad={!read.portrait.ok}>{read.portrait.text}</li>
+                  {/if}
+                  {#if read.attributes.kind === 'filled'}
+                    <li class="ok">Attributes filled from the game</li>
+                  {:else if read.attributes.kind === 'match'}
+                    <li class="ok">Attributes match the game</li>
+                  {:else if read.attributes.kind === 'differ'}
+                    <li class="bad">
+                      Attributes differ:
+                      {#each read.attributes.differences as d (d.attribute)}
+                        <span class="rs-diff">{capitalize(d.attribute)} app {d.app ?? '—'}, game {d.game.value}{d.game.capped ? '+' : ''}</span>
+                      {/each}
+                      {#if entry.applied}
+                        <span class="rs-ok-inline">Updated.</span>
+                      {:else}
+                        <button type="button" class="rs-btn" onclick={() => useGameValues(entry)}>Use game values</button>
+                      {/if}
+                    </li>
+                  {/if}
+                  {#if read.fields.father || read.fields.mother}
+                    <li class="rs-parents">
+                      Parents: {read.fields.father ?? '?'}{read.father ? ' ✓' : ''} × {read.fields.mother ?? '?'}{read.mother ? ' ✓' : ''}
+                    </li>
+                  {/if}
+                  {#if read.fields.husbandry}
+                    <li class="rs-muted">{read.fields.husbandry}</li>
+                  {/if}
+                </ul>
+              {/if}
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </div>
+
+    <div class="dialog-footer">
+      <button type="button" class="btn btn-secondary" onclick={onClose}>Close</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .rs-dialog {
+    max-width: 620px;
+  }
+
+  .rs-steps {
+    margin: 0 0 var(--space-sm);
+    padding-left: var(--space-xl);
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  .rs-steps li + li {
+    margin-top: var(--space-2xs);
+  }
+
+  kbd {
+    padding: 0 var(--space-2xs);
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+    font-size: 11px;
+    background: var(--bg-secondary);
+  }
+
+  .rs-muted {
+    margin: 0 0 var(--space-sm);
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+
+  .rs-bad,
+  .rs-facts .bad {
+    color: var(--error-text);
+  }
+
+  .rs-facts .ok,
+  .rs-ok-inline {
+    color: var(--success-text);
+  }
+
+  .rs-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-lg);
+    margin-bottom: var(--space-lg);
+  }
+
+  .rs-check {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .rs-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+
+  .rs-card {
+    padding: var(--space-sm) var(--space-md);
+    border: 1px solid var(--border-primary);
+    border-radius: 8px;
+    margin-bottom: var(--space-sm);
+    background: var(--bg-primary);
+  }
+
+  .rs-card:first-child {
+    border-color: var(--accent);
+  }
+
+  .rs-head {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-sm);
+    margin-bottom: var(--space-2xs);
+  }
+
+  .rs-name {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+
+  .rs-facts {
+    margin: 0;
+    padding-left: var(--space-xl);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .rs-facts li + li {
+    margin-top: var(--space-3xs);
+  }
+
+  .rs-diff {
+    margin-left: var(--space-xs);
+    white-space: nowrap;
+  }
+
+  .rs-btn {
+    margin-left: var(--space-xs);
+    padding: 0 var(--space-xs);
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .rs-parents {
+    color: var(--text-secondary);
+  }
+</style>

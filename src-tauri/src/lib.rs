@@ -562,6 +562,9 @@ pub fn run() {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_process::init())?;
             #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+            #[cfg(desktop)]
             cleanup_backup_on_launch(app.handle());
             Ok(())
         })

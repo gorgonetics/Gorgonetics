@@ -11,6 +11,8 @@
     "sql:allow-execute",
     "dialog:default",
     "fs:default",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
     {
       "identifier": "fs:allow-read-text-file",
       "allow": [

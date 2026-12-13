@@ -625,6 +625,31 @@ const MIGRATIONS: Migration[] = [
       ]);
     },
   },
+  {
+    version: 26,
+    description: 'Store what the stable panel showed for each genome (parents, breeder, attributes)',
+    up: async () => {
+      // The latest stable-panel read per genome (design §1c): parent names
+      // for a family tree, and the attributes as the game printed them
+      // (JSON of { value, capped }). Keyed by content hash like
+      // appearance_observations; one row per hash, replaced on each read.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS stable_panel_reads (
+            content_hash TEXT PRIMARY KEY,
+            panel_name TEXT NOT NULL,
+            father TEXT NOT NULL DEFAULT '',
+            mother TEXT NOT NULL DEFAULT '',
+            breeder TEXT NOT NULL DEFAULT '',
+            husbandry TEXT NOT NULL DEFAULT '',
+            attributes TEXT NOT NULL DEFAULT '{}',
+            read_at TEXT NOT NULL
+          )`,
+        },
+        { sql: 'PRAGMA user_version = 26' },
+      ]);
+    },
+  },
 ];
 
 /** Derived from the last migration — no manual bookkeeping needed. */
