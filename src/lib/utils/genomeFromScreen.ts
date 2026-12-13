@@ -21,9 +21,13 @@ export function speciesForRows(rows: number): ScreenSpecies | null {
   return null;
 }
 
-/** Every row read in full (no `?`) and only gene letters. */
+/**
+ * Every row read in full: only gene letters, where `?` is the game's own
+ * unknown gene (written as `?` in its files too) and `_` a cell the screen
+ * read could not make out.
+ */
 export function isCompleteGenome(rows: readonly string[], species: ScreenSpecies): boolean {
-  return rows.length === GENOME_ROWS[species] && rows.every((r) => r.length > 0 && /^[DRx]+$/.test(r));
+  return rows.length === GENOME_ROWS[species] && rows.every((r) => r.length > 0 && /^[DRx?]+$/.test(r));
 }
 
 /**

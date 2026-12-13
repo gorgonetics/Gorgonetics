@@ -102,7 +102,7 @@ describe('Read stable: Genetics window', () => {
   });
 
   it('offers no import when a gene could not be read', async () => {
-    invoke.mockResolvedValueOnce(genetics(48, [], ['DR?D', ...GENOME.slice(1)]));
+    invoke.mockResolvedValueOnce(genetics(48, [], ['DR_D', ...GENOME.slice(1)]));
     const result = await readStable([], { portrait: false });
     expect(result.ok && result.read.genetics).toMatchObject({ kind: 'unmatched', importable: null });
   });

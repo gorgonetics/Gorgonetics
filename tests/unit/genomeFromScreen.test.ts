@@ -23,9 +23,9 @@ describe('gene file from the Genetics window', () => {
       const species = speciesForRows(rows.length);
       expect(species).not.toBeNull();
       if (!species) return;
-      // Roach's file has unknown genes (?); a screen read with ? is not
-      // offered for import, as an unreadable dot looks the same.
-      expect(isCompleteGenome(rows, species)).toBe(!text.includes('?'));
+      // Roach's file has unknown genes (?), which the game draws as their own
+      // symbol: still a complete genome.
+      expect(isCompleteGenome(rows, species)).toBe(true);
       const entity = text.match(/^Entity=(.*)$/m)?.[1] ?? '';
       expect(buildGenomeFile({ character: characterOf(text) ?? '', entity, species, rows })).toBe(text);
     });
@@ -34,7 +34,8 @@ describe('gene file from the Genetics window', () => {
   it('refuses a grid with an unread gene or the wrong row count', () => {
     const rows = Array.from({ length: 10 }, () => 'DRxD');
     expect(isCompleteGenome(rows, 'beewasp')).toBe(true);
-    expect(isCompleteGenome(['DR?D', ...rows.slice(1)], 'beewasp')).toBe(false);
+    expect(isCompleteGenome(['DR?D', ...rows.slice(1)], 'beewasp')).toBe(true);
+    expect(isCompleteGenome(['DR_D', ...rows.slice(1)], 'beewasp')).toBe(false);
     expect(isCompleteGenome(rows.slice(1), 'beewasp')).toBe(false);
     expect(speciesForRows(30)).toBeNull();
   });

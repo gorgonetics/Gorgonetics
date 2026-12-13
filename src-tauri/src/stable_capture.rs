@@ -43,7 +43,7 @@ pub struct GeneticsRead {
     pub symbols: usize,
     /// The genome as the grid shows it, one string per chromosome row in the
     /// gene file's letters: D filled, R hollow, x hollow with a centre dot,
-    /// ? unreadable. Lets players without the gene-file export import too.
+    /// ? the game's unknown gene, _ a cell that could not be read. Lets players without the gene-file export import too.
     pub genome: Vec<String>,
 }
 
@@ -259,6 +259,11 @@ fn ocr(_img: &RgbaImage) -> Result<Vec<TextLine>, String> {
     Err("Reading the stable panel needs Windows for now.".into())
 }
 
+/// A grid cell where a symbol blob was found, before its letter is read.
+const PLACED: char = '*';
+/// A cell inside a row where no symbol could be read.
+const UNREAD: char = '_';
+
 fn is_bright(p: &xcap::image::Rgba<u8>) -> bool {
     (p[0] > 200 && p[1] > 200 && p[2] > 200) || is_red(p)
 }
@@ -404,29 +409,14 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
         let within = ((rel - g * group) / step).round().clamp(0.0, 3.0);
         (g * 4.0 + within) as usize
     };
-    // Each symbol's letter. A filled disc covers ~π/4 of its box; a ring far
-    // less. A ringed symbol's centre dot is a separate small blob inside it.
-    let dots: Vec<_> = blobs
-        .iter()
-        .filter(|b| (b.2.max(b.3) as f32) < size * 0.6 && b.4 >= 2)
-        .map(|b| (b.0, b.1))
-        .collect();
     let mut grid: Vec<Vec<char>> = vec![Vec::new(); rows.len()];
     for b in &symbols {
-        let fill = b.4 as f32 / (b.2 * b.3) as f32;
-        let letter = if fill > 0.6 {
-            'D'
-        } else if dots.iter().any(|d| (d.0 - b.0).abs() < size * 0.25 && (d.1 - b.1).abs() < size * 0.25) {
-            'x'
-        } else {
-            'R'
-        };
         let (r, p) = (nearest(&rows, b.1), index(b.0));
         let row = &mut grid[r];
         if row.len() <= p {
-            row.resize(p + 1, '?');
+            row.resize(p + 1, UNREAD);
         }
-        row[p] = letter;
+        row[p] = PLACED;
     }
     // A thin ring over the textured background can break apart and be missed
     // as a blob. Look at the grid cell itself instead: a centre that is lit
@@ -466,19 +456,29 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
         }
         on as f32 / n as f32
     };
+    // Letters from how lit the centre and the ring inside the rim are.
+    // Measured on 3,058 symbols checked against their gene files:
+    //   D  centre 1.00, inner ring 1.00
+    //   R  centre 0.00, inner ring <= 0.28
+    //   x  centre >= 0.79, inner ring 0.19-0.49
+    // Anything else is a symbol that is none of these: the game's unknown
+    // gene (a filled disc with a dark "?" on it, per Javier) reads as '?',
+    // which is also what the gene file writes for it.
     let classify = |cx: f32, cy: f32| -> Option<char> {
         let rim = share(cx, cy, size * 0.38, size * 0.48);
         if rim < 0.4 {
             return None;
         }
-        let centre = share(cx, cy, 0.0, size * 0.08);
-        let between = share(cx, cy, size * 0.2, size * 0.28);
-        Some(if centre < 0.5 {
-            'R'
-        } else if between > 0.6 {
+        let centre = share(cx, cy, 0.0, size * 0.1);
+        let inner = share(cx, cy, size * 0.18, size * 0.3);
+        Some(if centre >= 0.95 && inner >= 0.95 {
             'D'
-        } else {
+        } else if centre < 0.1 && inner < 0.4 {
+            'R'
+        } else if centre > 0.6 && inner < 0.6 {
             'x'
+        } else {
+            '?'
         })
     };
     // Rows run past the last position any blob was found at when only
@@ -486,8 +486,8 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
     let max_pos = 47;
     for (r, row) in grid.iter_mut().enumerate() {
         for (p, c) in row.iter_mut().enumerate() {
-            if *c == '?' {
-                *c = classify(centre_x(p), rows[r]).unwrap_or('?');
+            if *c == PLACED || *c == UNREAD {
+                *c = classify(centre_x(p), rows[r]).unwrap_or(UNREAD);
             }
         }
         while row.len() <= max_pos {
