@@ -19,19 +19,21 @@ service cloud.firestore {
         && joined.split('\u0000') == tags;
     }
 
-    // Validate the nested `attributes` map: the eight attribute columns,
-    // each an integer in the 0–100 range published by the client (matching
-    // the in-app editor bound and the structured-name parser's own cap).
+    // The nested `attributes` map: the eight attribute columns, no other,
+    // each an integer. This bounds its size; the 0–100 range is the app's
+    // to check (readAttributes in shareService.ts drops an entry outside it).
     function isValidAttributes(a) {
       return a is map
-        && a.intelligence is int && a.intelligence >= 0 && a.intelligence <= 100
-        && a.toughness    is int && a.toughness    >= 0 && a.toughness    <= 100
-        && a.friendliness is int && a.friendliness >= 0 && a.friendliness <= 100
-        && a.ruggedness   is int && a.ruggedness   >= 0 && a.ruggedness   <= 100
-        && a.enthusiasm   is int && a.enthusiasm   >= 0 && a.enthusiasm   <= 100
-        && a.virility     is int && a.virility     >= 0 && a.virility     <= 100
-        && a.ferocity     is int && a.ferocity     >= 0 && a.ferocity     <= 100
-        && a.temperament  is int && a.temperament  >= 0 && a.temperament  <= 100;
+        && a.keys().hasOnly(['intelligence', 'toughness', 'friendliness', 'ruggedness',
+                             'enthusiasm', 'virility', 'ferocity', 'temperament'])
+        && a.intelligence is int
+        && a.toughness is int
+        && a.friendliness is int
+        && a.ruggedness is int
+        && a.enthusiasm is int
+        && a.virility is int
+        && a.ferocity is int
+        && a.temperament is int;
     }
 
     // Field-level validation shared by first-share and correction writes.
@@ -63,33 +65,128 @@ service cloud.firestore {
     }
 
     // What the game showed the uploader about the animal (design
-    // appearance-study-v1.md §4a), all optional. Rules have no loops, so
-    // the mutation list is checked by size only; the client validates each
-    // gene id on read.
+    // appearance-study-v1.md §4a), all optional. The checks bound their
+    // size; what each value means is the app's to check.
     function isValidExtras(data) {
       return (!('appearance' in data) || isValidLook(data.appearance))
-        && (!('mutations' in data) || (data.mutations is list && data.mutations.size() <= 64))
+        && (!('mutations' in data) || isValidMutationList(data.mutations))
         && (!('father' in data) || (data.father is string && data.father.size() <= 100))
         && (!('mother' in data) || (data.mother is string && data.mother.size() <= 100));
     }
 
+    // Gene ids (at most 64), each a string of at most 8 chars, checked the
+    // same way as tags (isValidTagList); the id format is the app's to check.
+    function isValidMutationList(genes) {
+      return genes is list
+        && genes.size() <= 64
+        && (genes.size() == 0 || isValidJoinedGenes(genes, genes.join('\u0000')));
+    }
+
+    function isValidJoinedGenes(genes, joined) {
+      return joined.matches('^[^\u0000]{0,8}(\u0000[^\u0000]{0,8})*$')
+        && joined.split('\u0000') == genes;
+    }
+
     // { species, breed, status, params }: the look as logged by the game,
-    // one number per parameter. The rules check its shape and bound its
-    // size; they do not type-check the 54 (horse) or 18 (bee/wasp) values:
-    // rules have no way to check every member of a map at once, and one
-    // check per value would spend a quarter of the expression budget. The
-    // app checks every parameter when it reads a look and drops one with a
-    // missing, unknown or non-number value (cleanLook in
-    // src/lib/utils/shareExtras.ts), the same way it re-checks tags.
+    // one number per parameter. The rules bound its size: the known keys
+    // only (HORSE_LOOK_KEYS / BEE_LOOK_KEYS in src/lib/utils/shareExtras.ts,
+    // a unit test checks), each a number. Rules cannot type-check a whole
+    // map at once, so that is one check per key. What the values mean is
+    // the app's to check (cleanLook).
     function isValidLook(a) {
       return a is map
         && a.keys().hasOnly(['species', 'breed', 'status', 'params'])
         && a.status in ['confirmed', 'inferred']
-        && a.params is map
-        && a.params.size() <= 64
-        && ((a.species == 'horse' && a.breed is string && a.breed.size() <= 4)
-          || (a.species == 'beewasp' && !('breed' in a)));
+        && ((a.species == 'horse' && a.breed is string && a.breed.size() <= 4 && isHorseLook(a.params))
+          || (a.species == 'beewasp' && !('breed' in a) && isBeeLook(a.params)));
     }
+
+    // The key list must equal HORSE_LOOK_KEYS (a unit test checks).
+    function isHorseLook(p) {
+      return p is map
+        && p.size() == 54
+        && p.keys().hasAll(['bay', 'coatcolorh', 'coatcolors', 'coatcolorv', 'coatsheen', 'dapple', 'deformityears', 'deformitylegs', 'facemarking', 'flaxen', 'glowcolorb', 'glowcolorh', 'glowcolors', 'hasdeformityear', 'hasdeformityleg', 'hasfeathering', 'hashorn', 'hasluscioushair', 'hasnomane', 'hasparticles', 'haspattern', 'hassabino', 'hasunnaturalcoat', 'horncolorh', 'horncolors', 'horncolorv', 'horntype', 'ismagical', 'legmarkinglocs', 'legmarkings', 'particleslocation', 'particlestype', 'rand_calico', 'rand_face', 'rand_glow', 'rand_leg1', 'rand_leg2', 'rand_leg3', 'rand_leg4', 'rand_pat_blanket', 'rand_pat_calico', 'rand_pat_dapple', 'rand_pat_leopard', 'rand_pat_pinto', 'rand_sabino', 'scalebody', 'scaleears', 'scaleheadlength', 'scaleheadwidth', 'scalehorn', 'scalelegs', 'scalelegslength', 'scaleneck', 'scaletail'])
+        && p.bay is number
+        && p.coatcolorh is number
+        && p.coatcolors is number
+        && p.coatcolorv is number
+        && p.coatsheen is number
+        && p.dapple is number
+        && p.deformityears is number
+        && p.deformitylegs is number
+        && p.facemarking is number
+        && p.flaxen is number
+        && p.glowcolorb is number
+        && p.glowcolorh is number
+        && p.glowcolors is number
+        && p.hasdeformityear is number
+        && p.hasdeformityleg is number
+        && p.hasfeathering is number
+        && p.hashorn is number
+        && p.hasluscioushair is number
+        && p.hasnomane is number
+        && p.hasparticles is number
+        && p.haspattern is number
+        && p.hassabino is number
+        && p.hasunnaturalcoat is number
+        && p.horncolorh is number
+        && p.horncolors is number
+        && p.horncolorv is number
+        && p.horntype is number
+        && p.ismagical is number
+        && p.legmarkinglocs is number
+        && p.legmarkings is number
+        && p.particleslocation is number
+        && p.particlestype is number
+        && p.rand_calico is number
+        && p.rand_face is number
+        && p.rand_glow is number
+        && p.rand_leg1 is number
+        && p.rand_leg2 is number
+        && p.rand_leg3 is number
+        && p.rand_leg4 is number
+        && p.rand_pat_blanket is number
+        && p.rand_pat_calico is number
+        && p.rand_pat_dapple is number
+        && p.rand_pat_leopard is number
+        && p.rand_pat_pinto is number
+        && p.rand_sabino is number
+        && p.scalebody is number
+        && p.scaleears is number
+        && p.scaleheadlength is number
+        && p.scaleheadwidth is number
+        && p.scalehorn is number
+        && p.scalelegs is number
+        && p.scalelegslength is number
+        && p.scaleneck is number
+        && p.scaletail is number;
+    }
+
+    // The key list must equal BEE_LOOK_KEYS (a unit test checks).
+    function isBeeLook(p) {
+      return p is map
+        && p.size() == 18
+        && p.keys().hasAll(['bodycolorh', 'bodycolors', 'bodycolorv', 'colorlookup_glow', 'deformitylookup_leftantenna', 'deformitylookup_leftleg', 'deformitylookup_rightantenna', 'deformitylookup_rightleg', 'particlelookup_mount', 'particlelookup_name', 'scalelookup', 'scalelookup_antenna', 'scalelookup_head', 'scalelookup_tail', 'scalelookup_wing', 'wingcolorh', 'wingcolors', 'wingcolorv'])
+        && p.bodycolorh is number
+        && p.bodycolors is number
+        && p.bodycolorv is number
+        && p.colorlookup_glow is number
+        && p.deformitylookup_leftantenna is number
+        && p.deformitylookup_leftleg is number
+        && p.deformitylookup_rightantenna is number
+        && p.deformitylookup_rightleg is number
+        && p.particlelookup_mount is number
+        && p.particlelookup_name is number
+        && p.scalelookup is number
+        && p.scalelookup_antenna is number
+        && p.scalelookup_head is number
+        && p.scalelookup_tail is number
+        && p.scalelookup_wing is number
+        && p.wingcolorh is number
+        && p.wingcolors is number
+        && p.wingcolorv is number;
+    }
+
 
     // A correction may not rewrite the identity of the pet it corrects —
     // only attributes/tags/notes (plus version stamps) are correction-

@@ -33,9 +33,9 @@ const GENE_ID = /^\d{2}[A-Z]\d{1,2}$/;
 
 /**
  * The parameters a look publishes, per species: every one the game logs
- * (each logged look carries all of them). firestore.rules only bounds
- * the shape of a look; cleanLook is what checks every value, on upload and
- * on read. A key the game adds later is dropped until this list gains it.
+ * (each logged look carries all of them). firestore.rules requires these
+ * keys, each a number, and must list the same ones (a unit test checks); a
+ * key the game adds later is dropped until both lists gain it.
  */
 export const HORSE_LOOK_KEYS: readonly string[] = [
   'bay',

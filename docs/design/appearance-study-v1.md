@@ -231,11 +231,11 @@ join on every read).
 - **Decided (2026-12-13), as built.** `appearance` on the `/pets` docs is a
   map of fields, not a string (Javier): `species`, `breed` (horse code),
   `status` (`confirmed`/`inferred`) and `params`, one number per parameter.
-  The rules check the shape only (keys, status, species/breed, at most 64
-  params); rules cannot type-check every member of a map at once, so the
-  app checks each value on upload and on read (cleanLook) and drops a look
-  with a missing, unknown or non-number value. A full share evaluates about
-  440 rule expressions (emulator coverage report). Inferred looks are uploaded, never replacing a
+  The rules require exactly the known parameters (54 horse, 18 bee/wasp),
+  each a number: with no auth, that type check is what bounds a look's size
+  (Firestore's only other cap is 1 MiB per document). What the values mean
+  is the app's to check (cleanLook). A full share evaluates about 630 rule
+  expressions (emulator coverage report). Inferred looks are uploaded, never replacing a
   confirmed one. The same docs carry `mutations` (gene ids, ≤ 64, checked
   per id by the reader) and `father`/`mother`. A correction carries all of
   these forward, and the reader takes each from the newest entry that has

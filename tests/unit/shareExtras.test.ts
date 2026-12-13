@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  BEE_LOOK_KEYS,
   cleanLook,
   HORSE_LOOK_KEYS,
   latestShareExtras,
@@ -28,6 +30,21 @@ describe('cleanLook', () => {
     expect(cleanLook({ species: 'dragon', status: 'confirmed', params: { bay: 1 } })).toBeNull();
     expect(cleanLook({ species: 'beewasp', status: 'maybe', params: { bodycolorh: 1 } })).toBeNull();
     expect(cleanLook({ species: 'horse', status: 'confirmed', params: { bay: 1 } })).toBeNull();
+  });
+});
+
+describe('look key lists match firestore.rules', () => {
+  const rules = readFileSync('firestore.rules', 'utf8');
+  it.each([
+    ['isHorseLook', HORSE_LOOK_KEYS],
+    ['isBeeLook', BEE_LOOK_KEYS],
+  ])('%s', (fn, keys) => {
+    const start = rules.indexOf(`function ${fn}(p)`);
+    const body = rules.slice(start, rules.indexOf('    }', start));
+    expect(body).toContain(`p.size() == ${keys.length}`);
+    const list = body.slice(body.indexOf('hasAll([') + 8, body.indexOf('])'));
+    expect(list.split(',').map((k) => k.trim().replace(/'/g, ''))).toEqual([...keys]);
+    for (const k of keys) expect(body).toContain(`p.${k} is number`);
   });
 });
 

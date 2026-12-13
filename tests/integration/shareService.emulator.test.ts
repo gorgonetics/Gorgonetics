@@ -341,10 +341,10 @@ describe('firestore.rules — /pets metadata schema', () => {
     ['a boolean in tags', { tags: [true] }],
     ['a map in tags', { tags: ['ok', { a: 1 }] }],
     ['uploaderUid != null', { uploaderUid: 'someone' }],
-    ['attribute above 100', { attributes: { ...validAttributes(), intelligence: 101 } }],
-    ['attribute below 0', { attributes: { ...validAttributes(), toughness: -1 } }],
     ['non-integer attribute', { attributes: { ...validAttributes(), ferocity: 50.5 } }],
     ['attributes missing a key', { attributes: { intelligence: 50 } }],
+    ['an extra attribute key', { attributes: { ...validAttributes(), charm: 1 } }],
+    ['a string attribute', { attributes: { ...validAttributes(), ferocity: 'x'.repeat(1000) } }],
     ['attributes not a map', { attributes: 'nope' }],
   ])('rejects %s', async (_label, override) => {
     await expectRejected(batchWrite(VALID_DOC_ID, override));
@@ -355,6 +355,17 @@ describe('firestore.rules — /pets metadata schema', () => {
     ['uppercase hex', 'A'.repeat(64)],
   ])('rejects /pets doc ID that does not match SHA-256 hex regex: %s', async (_label, badId) => {
     await expectRejected(batchWrite(badId));
+  });
+
+  it('leaves attribute ranges to the app: an out-of-range attribute is stored but read as none', async () => {
+    const pet = await freshPet('R1');
+    await uploadPet(pet, db, { extras: {} });
+    await setDoc(doc(collection(db, META_COLLECTION)), {
+      ...validMetadataFor(pet),
+      contentHash: pet.content_hash,
+      attributes: { ...validAttributes(), intelligence: 101 },
+    });
+    expect((await getSharedPet(pet.content_hash, db))?.attributes).toBeUndefined();
   });
 
   it('accepts 30 tags of 64 characters, and none', async () => {
@@ -595,6 +606,8 @@ describe('firestore.rules — look, mutations and parents on /pets', () => {
   it.each([
     ['more than 64 mutations', { mutations: Array.from({ length: 65 }, () => '01A1') }],
     ['mutations not a list', { mutations: '01A1' }],
+    ['a non-string mutation', { mutations: [1] }],
+    ['an over-long mutation', { mutations: ['01A1', 'x'.repeat(9)] }],
     ['an over-long father', { father: 'x'.repeat(101) }],
     ['a non-string mother', { mother: 7 }],
   ])('rejects %s', async (_label, override) => {
@@ -610,7 +623,10 @@ describe('firestore.rules — the look on /pets', () => {
   });
 
   it.each([
-    ['more than 64 parameters', { params: Object.fromEntries(Array.from({ length: 65 }, (_, n) => [`p${n}`, n])) }],
+    ['an unknown parameter', { params: { ...HORSE_PARAMS, wings: 1 } }],
+    ['a missing parameter', { params: withoutBay }],
+    ['a bee parameter on a horse', { params: { ...withoutBay, bodycolorh: 1 } }],
+    ['a non-number parameter', { params: { ...HORSE_PARAMS, bay: '57' } }],
     ['params not a map', { params: 'bay=1' }],
     ['an unknown status', { status: 'guessed' }],
     ['an unknown species', { species: 'dragon' }],
@@ -619,17 +635,6 @@ describe('firestore.rules — the look on /pets', () => {
     ['an extra field', { viewedAt: 1 }],
   ])('rejects %s', async (_label, override) => {
     await expectRejected(batchWrite(VALID_DOC_ID, { appearance: { ...HORSE_LOOK, ...override } }));
-  });
-
-  it('leaves the values to the reader: a look with a bad value is stored but read as no look', async () => {
-    const pet = await freshPet('X7');
-    await uploadPet(pet, db, { extras: {} });
-    await setDoc(doc(collection(db, META_COLLECTION)), {
-      ...validMetadataFor(pet),
-      contentHash: pet.content_hash,
-      appearance: { ...HORSE_LOOK, params: { ...withoutBay, bay: '57' } },
-    });
-    expect((await getSharedPet(pet.content_hash, db))?.appearance).toBeUndefined();
   });
 
   it('rejects a look that is not a map', async () => {
