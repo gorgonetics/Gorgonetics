@@ -41,6 +41,10 @@ pub struct GeneticsRead {
     pub rows: usize,
     pub columns: usize,
     pub symbols: usize,
+    /// The genome as the grid shows it, one string per chromosome row in the
+    /// gene file's letters: D filled, R hollow, x hollow with a centre dot,
+    /// ? unreadable. Lets players without the gene-file export import too.
+    pub genome: Vec<String>,
 }
 
 /// Find the game window, capture it, and read the stable panel.
@@ -400,6 +404,100 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
         let within = ((rel - g * group) / step).round().clamp(0.0, 3.0);
         (g * 4.0 + within) as usize
     };
+    // Each symbol's letter. A filled disc covers ~π/4 of its box; a ring far
+    // less. A ringed symbol's centre dot is a separate small blob inside it.
+    let dots: Vec<_> = blobs
+        .iter()
+        .filter(|b| (b.2.max(b.3) as f32) < size * 0.6 && b.4 >= 2)
+        .map(|b| (b.0, b.1))
+        .collect();
+    let mut grid: Vec<Vec<char>> = vec![Vec::new(); rows.len()];
+    for b in &symbols {
+        let fill = b.4 as f32 / (b.2 * b.3) as f32;
+        let letter = if fill > 0.6 {
+            'D'
+        } else if dots.iter().any(|d| (d.0 - b.0).abs() < size * 0.25 && (d.1 - b.1).abs() < size * 0.25) {
+            'x'
+        } else {
+            'R'
+        };
+        let (r, p) = (nearest(&rows, b.1), index(b.0));
+        let row = &mut grid[r];
+        if row.len() <= p {
+            row.resize(p + 1, '?');
+        }
+        row[p] = letter;
+    }
+    // A thin ring over the textured background can break apart and be missed
+    // as a blob. Look at the grid cell itself instead: a centre that is lit
+    // is D or x (the ring between lit or not), a dark centre with a lit rim
+    // is R, and a cell with nothing lit is past the row's end.
+    // Where some row shows a symbol at that position, use the measured
+    // centre; the grid formula drifts a few pixels by the right edge.
+    // Elsewhere, step on from the nearest measured position to its left.
+    let formula = |p: usize| origin + (p / 4) as f32 * group + (p % 4) as f32 * step;
+    let centre_x = |p: usize| {
+        positions
+            .iter()
+            .map(|&x| (index(x), x))
+            .filter(|&(q, _)| q <= p)
+            .max_by_key(|&(q, _)| q)
+            .map_or(formula(p), |(q, x)| x + formula(p) - formula(q))
+    };
+    let lit = |x: f32, y: f32| -> bool {
+        let (x, y) = (x.round() as i64, y.round() as i64);
+        if x < 0 || y < 0 || x >= frame.width() as i64 || y >= frame.height() as i64 {
+            return false;
+        }
+        let p = frame.get_pixel(x as u32, y as u32);
+        let lum = (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3;
+        lum > 185 || is_red(p)
+    };
+    let share = |cx: f32, cy: f32, r0: f32, r1: f32| -> f32 {
+        let (mut on, mut n) = (0, 0);
+        for i in 0..32 {
+            let a = i as f32 * std::f32::consts::TAU / 32.0;
+            for r in [r0, (r0 + r1) / 2.0, r1] {
+                n += 1;
+                if lit(cx + r * a.cos(), cy + r * a.sin()) {
+                    on += 1;
+                }
+            }
+        }
+        on as f32 / n as f32
+    };
+    let classify = |cx: f32, cy: f32| -> Option<char> {
+        let rim = share(cx, cy, size * 0.38, size * 0.48);
+        if rim < 0.4 {
+            return None;
+        }
+        let centre = share(cx, cy, 0.0, size * 0.08);
+        let between = share(cx, cy, size * 0.2, size * 0.28);
+        Some(if centre < 0.5 {
+            'R'
+        } else if between > 0.6 {
+            'D'
+        } else {
+            'x'
+        })
+    };
+    // Rows run past the last position any blob was found at when only
+    // hollow symbols sit there; the grid has at most 12 letters (A-L).
+    let max_pos = 47;
+    for (r, row) in grid.iter_mut().enumerate() {
+        for (p, c) in row.iter_mut().enumerate() {
+            if *c == '?' {
+                *c = classify(centre_x(p), rows[r]).unwrap_or('?');
+            }
+        }
+        while row.len() <= max_pos {
+            match classify(centre_x(row.len()), rows[r]) {
+                Some(c) => row.push(c),
+                None => break,
+            }
+        }
+    }
+    let genome = grid.into_iter().map(|r| r.into_iter().collect()).collect();
     let mut mutated = Vec::new();
     for b in symbols.iter().filter(|b| b.5 * 3 >= b.4) {
         let row = nearest(&rows, b.1) + 1;
@@ -409,5 +507,5 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
     }
     mutated.sort();
     let columns = positions.iter().map(|&x| index(x)).max().map_or(0, |m| m + 1);
-    Some(GeneticsRead { name, mutated, rows: rows.len(), columns, symbols: symbols.len() })
+    Some(GeneticsRead { name, mutated, rows: rows.len(), columns, symbols: symbols.len(), genome })
 }

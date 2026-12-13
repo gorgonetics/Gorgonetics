@@ -7,7 +7,7 @@
  * checks the attributes, and keeps the parents. See stableReadService.
  */
 import { onDestroy, onMount } from 'svelte';
-import { readStable, type StableRead } from '#lib/services/stableReadService.js';
+import { importFromScreen, readStable, type StableRead } from '#lib/services/stableReadService.js';
 import { refreshMutations, refreshObserved, screenshotOnRecord } from '#lib/stores/appearance.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
@@ -27,6 +27,9 @@ interface Entry {
   read?: StableRead;
   error?: string;
   applied?: boolean;
+  /** Name typed for "Add from screen", prefilled from what was read. */
+  addName?: string;
+  added?: { ok: boolean; text: string };
 }
 
 let entries = $state<Entry[]>([]);
@@ -41,7 +44,13 @@ async function readNow(): Promise<void> {
   try {
     const result = await readStable($pets, { portrait: $screenshotOnRecord });
     const entry: Entry = result.ok
-      ? { id, at: new Date(), read: result.read }
+      ? {
+          id,
+          at: new Date(),
+          read: result.read,
+          addName:
+            result.read.fields.name ?? (result.read.genetics?.kind === 'unmatched' ? result.read.genetics.name : ''),
+        }
       : { id, at: new Date(), error: result.reason };
     entries = [entry, ...entries].slice(0, 30);
     await refreshObserved();
@@ -51,6 +60,14 @@ async function readNow(): Promise<void> {
   } finally {
     busy = false;
   }
+}
+
+async function addFromScreen(entry: Entry): Promise<void> {
+  const g = entry.read?.genetics;
+  if (g?.kind !== 'unmatched' || !g.importable) return;
+  const added = await importFromScreen(g.importable, entry.addName ?? '');
+  entries = entries.map((e) => (e.id === entry.id ? { ...e, added } : e));
+  if (added.ok) await refreshMutations();
 }
 
 async function useGameValues(entry: Entry): Promise<void> {
@@ -156,7 +173,28 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
             {:else if entry.read}
               {@const read = entry.read}
               {#if !read.pet}
-                <p class="rs-muted">Import its genes first (Genes → Save in game), then read it again.</p>
+                {#if read.genetics?.kind === 'unmatched' && read.genetics.importable}
+                  {#if entry.added?.ok}
+                    <p class="rs-ok-inline">{entry.added.text} Read it again to record its look and portrait.</p>
+                  {:else}
+                    <p class="rs-muted">
+                      Its genes were read from the Genetics window ({read.genetics.importable.species === 'horse' ? 'horse' : 'bee/wasp'},
+                      {read.genetics.importable.mutated.length > 0 ? `mutated ${read.genetics.importable.mutated.join(', ')}` : 'no mutations'}).
+                      Check the name matches the game exactly, then add it.
+                    </p>
+                    <div class="rs-add">
+                      <input type="text" aria-label="Animal name" bind:value={entry.addName} />
+                      <button type="button" class="rs-btn" data-testid="read-stable-add" onclick={() => addFromScreen(entry)}>Add from screen</button>
+                    </div>
+                    {#if entry.added}
+                      <p class="rs-bad">{entry.added.text}</p>
+                    {/if}
+                  {/if}
+                {:else if read.genetics?.kind === 'unmatched'}
+                  <p class="rs-muted">Part of the Genetics grid could not be read. Move anything covering it and read again, or save its gene file in game.</p>
+                {:else}
+                  <p class="rs-muted">Open its Genes window beside the panel and read again to add it from the screen, or save its gene file in game.</p>
+                {/if}
               {:else}
                 <ul class="rs-facts">
                   {#if lookText(read)}
@@ -195,6 +233,9 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                       <li class="rs-mutated">Mutated genes: {read.genetics.mutated.join(', ')}</li>
                     {:else}
                       <li class="ok">No mutated genes</li>
+                    {/if}
+                    {#if read.genetics.sameAsFile === false}
+                      <li class="bad">The Genetics window does not match this pet's imported genes: check it is the same animal</li>
                     {/if}
                   {:else if read.genetics?.kind === 'partial'}
                     <li class="bad">Genetics window partly hidden ({read.genetics.rows} of {read.genetics.expected} rows): mutations not saved</li>
@@ -333,6 +374,23 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
   .rs-mutated {
     color: var(--error-text);
     font-weight: 600;
+  }
+
+  .rs-add {
+    display: flex;
+    gap: var(--space-xs);
+    align-items: center;
+  }
+
+  .rs-add input {
+    flex: 1;
+    min-width: 0;
+    padding: var(--space-3xs) var(--space-xs);
+    border: 1px solid var(--border-primary);
+    border-radius: 6px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: 12px;
   }
 
   .rs-parents {

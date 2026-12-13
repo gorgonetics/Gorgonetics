@@ -15,7 +15,10 @@ vi.mock('#lib/utils/environment.js', async (orig) => ({
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
 
-const { loadMutations, readStable } = await import('#lib/services/stableReadService.js');
+const { importFromScreen, loadMutations, readStable } = await import('#lib/services/stableReadService.js');
+const { appState, pets } = await import('#lib/stores/pets.js');
+const { get } = await import('svelte/store');
+const { sha256Hex } = await import('#lib/utils/hash.js');
 
 const NAME = 'Kb F 36 87 100 92 80 31 31';
 const pet = {
@@ -28,8 +31,10 @@ const pet = {
   attributes_measured: 1,
 } as unknown as Pet;
 
-function genetics(rows: number, mutated: string[]) {
-  return { lines: [], portrait: null, genetics: { name: NAME, mutated, rows, columns: 48, symbols: 1521 } };
+const GENOME = Array.from({ length: 48 }, (_, i) => (i % 2 ? 'DRxDRRDD' : 'xRDD'));
+
+function genetics(rows: number, mutated: string[], genome: string[] = GENOME.slice(0, rows)) {
+  return { lines: [], portrait: null, genetics: { name: NAME, mutated, rows, columns: 48, symbols: 1521, genome } };
 }
 
 describe('Read stable: Genetics window', () => {
@@ -77,5 +82,28 @@ describe('Read stable: Genetics window', () => {
     expect(result.ok && result.read.genetics).toMatchObject({ kind: 'unmatched', name: NAME });
     tauri = false;
     expect((await loadMutations()).size).toBe(0);
+  });
+
+  it('adds an unknown animal from a complete grid, with its mutations', async () => {
+    invoke.mockResolvedValueOnce(genetics(48, ['02A1']));
+    const result = await readStable([], { portrait: false });
+    const g = result.ok ? result.read.genetics : null;
+    expect(g).toMatchObject({ kind: 'unmatched', name: NAME, importable: { species: 'horse', mutated: ['02A1'] } });
+    if (g?.kind !== 'unmatched' || !g.importable) return;
+
+    tauri = false;
+    const added = await importFromScreen(g.importable, NAME);
+    expect(added.ok).toBe(true);
+    await appState.loadPets();
+    const pet = get(pets).find((p) => p.name === NAME);
+    expect(pet?.species?.toLowerCase()).toBe('horse');
+    expect((await loadMutations()).get(pet?.content_hash ?? '')?.genes).toEqual(['02A1']);
+    expect(pet?.content_hash).toBe(await sha256Hex(pet?.genome_text ?? ''));
+  });
+
+  it('offers no import when a gene could not be read', async () => {
+    invoke.mockResolvedValueOnce(genetics(48, [], ['DR?D', ...GENOME.slice(1)]));
+    const result = await readStable([], { portrait: false });
+    expect(result.ok && result.read.genetics).toMatchObject({ kind: 'unmatched', importable: null });
   });
 });

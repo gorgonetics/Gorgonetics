@@ -14,6 +14,16 @@ import type { Pet } from '#lib/types/index.js';
 import { appearanceSpecies } from '#lib/utils/appearanceCapture.js';
 import { isTauri } from '#lib/utils/environment.js';
 import {
+  buildGenomeFile,
+  characterOf,
+  GENOME_ROWS,
+  genomeRows,
+  isCompleteGenome,
+  type ScreenSpecies,
+  speciesForRows,
+} from '#lib/utils/genomeFromScreen.js';
+import { sha256Hex } from '#lib/utils/hash.js';
+import {
   matchPetName,
   type PanelAttribute,
   type PanelLine,
@@ -23,6 +33,7 @@ import {
 import { type OnScreenResult, pairOnScreen } from './appearanceService.js';
 import { getDb } from './database.js';
 import { addCapturedImage } from './imageService.js';
+import { findPetGenomeTextByHash, uploadPet } from './petService.js';
 
 export interface AttributeDifference {
   attribute: string;
@@ -48,9 +59,18 @@ export interface StableRead {
   genetics: GeneticsOutcome | null;
 }
 
+/** A complete grid read off screen, ready to add as a pet. */
+export interface ScreenGenome {
+  species: ScreenSpecies;
+  rows: string[];
+  mutated: string[];
+}
+
 export type GeneticsOutcome =
-  | { kind: 'stored'; pet: Pet; mutated: string[] }
-  | { kind: 'unmatched'; name: string }
+  /** `sameAsFile`: the grid agrees with the pet's imported genome (null: no genome text to compare). */
+  | { kind: 'stored'; pet: Pet; mutated: string[]; sameAsFile: boolean | null }
+  /** `importable` when the grid was read in full, so the pet can be added from the screen. */
+  | { kind: 'unmatched'; name: string; importable: ScreenGenome | null }
   | { kind: 'partial'; pet: Pet; rows: number; expected: number };
 
 interface GeneticsCapture {
@@ -59,10 +79,8 @@ interface GeneticsCapture {
   rows: number;
   columns: number;
   symbols: number;
+  genome: string[];
 }
-
-/** Chromosome rows the Genetics window shows per species (as the gene files). */
-const GENETICS_ROWS: Record<string, number> = { horse: 48, beewasp: 10 };
 
 export interface MutationRecord {
   content_hash: string;
@@ -152,14 +170,55 @@ async function applyGenetics(
   stabled: readonly Pet[],
 ): Promise<GeneticsOutcome> {
   const pet = matchPetName(g.name, stabled) ?? matchPetName(g.name, owned);
-  if (!pet) return { kind: 'unmatched', name: g.name };
-  const species = appearanceSpecies(pet.species) ?? pet.species;
-  const expected = GENETICS_ROWS[species] ?? g.rows;
+  if (!pet) {
+    const species = speciesForRows(g.genome.length);
+    const importable =
+      species && isCompleteGenome(g.genome, species) ? { species, rows: g.genome, mutated: g.mutated } : null;
+    return { kind: 'unmatched', name: g.name, importable };
+  }
+  const species = appearanceSpecies(pet.species);
+  const expected = species ? GENOME_ROWS[species] : g.rows;
   // A grid cut off (another window over it) would miss mutations: store
   // nothing rather than a wrong "none".
   if (g.rows !== expected) return { kind: 'partial', pet, rows: g.rows, expected };
   await storeMutations(pet.content_hash, g.mutated);
-  return { kind: 'stored', pet, mutated: g.mutated };
+  const text = await findPetGenomeTextByHash(pet.content_hash);
+  const sameAsFile = text ? genomeRows(text).join('|') === g.genome.join('|') : null;
+  return { kind: 'stored', pet, mutated: g.mutated, sameAsFile };
+}
+
+/**
+ * The character name for a gene file built from the screen: the one on the
+ * player's most recent imports, so the file hashes as the game's own would.
+ * Empty when the player has never imported a file.
+ */
+async function currentCharacter(): Promise<string> {
+  const rows = await getDb().select<{ genome_text: string }[]>(
+    `SELECT genome_text FROM pets WHERE genome_text LIKE '%Character=%' ORDER BY id DESC LIMIT 1`,
+  );
+  return (rows[0] && characterOf(rows[0].genome_text)) ?? '';
+}
+
+/**
+ * Add a pet from a Genetics window read: the alternative to the gene file
+ * for players who cannot save it (VIP-only in game). `name` is the animal's
+ * name as shown in game; it goes into the file, so it must match exactly
+ * for a later real file to be recognised as the same animal.
+ */
+export async function importFromScreen(genome: ScreenGenome, name: string): Promise<{ ok: boolean; text: string }> {
+  const entity = name.trim();
+  if (!entity) return { ok: false, text: 'Give the animal its in-game name first.' };
+  const content = buildGenomeFile({
+    character: await currentCharacter(),
+    entity,
+    species: genome.species,
+    rows: genome.rows,
+  });
+  const result = await uploadPet(content, { name: entity, sourcePath: 'Read from the Genetics window' });
+  if (result.status !== 'success') return { ok: false, text: result.message };
+  await storeMutations(await sha256Hex(content), genome.mutated);
+  await appState.loadPets();
+  return { ok: true, text: `Added ${result.name ?? entity}.` };
 }
 
 export async function panelRecordFor(contentHash: string): Promise<PanelRecord | null> {
