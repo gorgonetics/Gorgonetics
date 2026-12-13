@@ -134,7 +134,12 @@ function recompute() {
   pairs = pairSaves(descriptors, saves, { genomeBreeds }).reverse();
 }
 
+/** A poll still running: the interval skips rather than read the same offset twice. */
+let polling = false;
+
 async function poll() {
+  if (polling) return;
+  polling = true;
   try {
     const { join } = await import('@tauri-apps/api/path');
     const name = chatFileName();
@@ -156,6 +161,8 @@ async function poll() {
     status = `watching · ${new Date().toLocaleTimeString()}`;
   } catch (err) {
     status = `error: ${err}`;
+  } finally {
+    polling = false;
   }
 }
 

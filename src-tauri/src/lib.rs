@@ -409,9 +409,6 @@ struct LogChunk {
     reset: bool,
 }
 
-/// Read a text file from a byte offset to its end. The dev Player.log watcher
-/// polls this to tail the game's log without re-reading the whole file.
-
 #[derive(serde::Serialize)]
 struct GameCapture {
     /// File name under `images/{pet_id}/` in the app data folder.
@@ -437,7 +434,7 @@ async fn capture_game_window(app: tauri::AppHandle, pet_id: i64) -> Result<GameC
         .join("images")
         .join(pet_id.to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        let image = stable_capture::capture_game()?;
+        let (image, window) = stable_capture::capture_game()?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -447,7 +444,7 @@ async fn capture_game_window(app: tauri::AppHandle, pet_id: i64) -> Result<GameC
         image
             .save(dir.join(&filename))
             .map_err(|e| format!("could not save the screenshot: {e}"))?;
-        Ok(GameCapture { filename, window: "Project Gorgon".into() })
+        Ok(GameCapture { filename, window })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -478,6 +475,9 @@ fn attach_capture(app: tauri::AppHandle, pet_id: i64, name: String) -> Result<st
         .join(pet_id.to_string());
     stable_capture::attach(&captures, &images, &name)
 }
+
+/// Read a text file from a byte offset to its end. The dev Player.log watcher
+/// polls this to tail the game's log without re-reading the whole file.
 #[tauri::command]
 fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
     // Reads any path the webview names, so it stays out of release builds.

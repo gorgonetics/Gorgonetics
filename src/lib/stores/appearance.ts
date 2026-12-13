@@ -48,8 +48,11 @@ screenshotOnRecord.subscribe((v) => {
 export async function screenshotPet(petId: number): Promise<{ ok: boolean; text: string }> {
   try {
     const { captureGameScreenshot } = await import('#lib/services/imageService.js');
-    await captureGameScreenshot(petId);
-    return { ok: true, text: 'Screenshot added to the gallery.' };
+    const { window } = await captureGameScreenshot(petId);
+    // Named when it is not the game's own title, so a wrong window (a browser
+    // tab about the game, say) is noticed.
+    const which = window.trim() === 'Project Gorgon' ? '' : ` (window: “${window}”)`;
+    return { ok: true, text: `Screenshot added to the gallery${which}.` };
   } catch (err) {
     return { ok: false, text: `Screenshot failed: ${err instanceof Error ? err.message : String(err)}` };
   }

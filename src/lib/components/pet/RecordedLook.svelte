@@ -168,7 +168,7 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
           {#if look.status === 'confirmed'}<Check size={12} /> Confirmed{:else}<Eye size={12} /> Inferred{/if}
         </span>
         <span class="rl-meta">
-          {look.status === 'confirmed' ? 'seen on screen' : 'from a gene save'} · {when(look.viewed_at)}
+          {look.source === 'save' ? 'from a gene save' : look.status === 'confirmed' ? 'seen on screen' : 'read from the stable'} · {when(look.viewed_at)}
         </span>
         <span class="rl-actions">
           {#if confirmRemove === look.id}

@@ -13,6 +13,7 @@
 import { appState } from '#lib/stores/pets.js';
 import type { Pet } from '#lib/types/index.js';
 import { appearanceSpecies } from '#lib/utils/appearanceCapture.js';
+import { lastLoginCharacter } from '#lib/utils/appearanceLog.js';
 import { isTauri } from '#lib/utils/environment.js';
 import {
   buildGenomeFile,
@@ -33,7 +34,7 @@ import {
   parseStablePanel,
   type StablePanelFields,
 } from '#lib/utils/stablePanel.js';
-import { type OnScreenResult, pairOnScreen } from './appearanceService.js';
+import { type OnScreenResult, pairOnScreen, readGameLogs } from './appearanceService.js';
 import { getDb } from './database.js';
 import { addCapturedImage } from './imageService.js';
 import { findPetGenomeTextByHash, uploadPet } from './petService.js';
@@ -45,7 +46,8 @@ export interface AttributeDifference {
 }
 
 export type AttributeOutcome =
-  | { kind: 'filled' }
+  /** `capped`: attributes the panel shows as 100+, stored as 100 (a lower bound). */
+  | { kind: 'filled'; capped: string[] }
   | { kind: 'match' }
   | { kind: 'differ'; differences: AttributeDifference[] }
   | { kind: 'none' };
@@ -185,6 +187,17 @@ export async function loadMutations(): Promise<Map<string, MutationRecord>> {
   return new Map(rows.map((r) => [r.content_hash, { ...r, genes: JSON.parse(r.genes) as string[] }]));
 }
 
+/** Genes that differ between two grids, counting a missing or extra gene as one. */
+function countDifferences(a: readonly string[], b: readonly string[]): number {
+  let n = 0;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] ?? '';
+    const y = b[i] ?? '';
+    for (let j = 0; j < Math.max(x.length, y.length); j++) if (x[j] !== y[j]) n++;
+  }
+  return n;
+}
+
 async function applyGenetics(
   g: GeneticsCapture,
   owned: readonly Pet[],
@@ -207,18 +220,39 @@ async function applyGenetics(
   // than a wrong "none".
   const problems = species ? genomeProblems(g.genome, species) : [];
   if (problems.length > 0) return { kind: 'partial', pet, problems };
-  await storeMutations(pet.content_hash, g.mutated);
+  // A grid that disagrees with the pet's own gene file was misread somewhere
+  // (a covered symbol reads as '?'), so its red symbols can't be trusted
+  // either: a wrong "no mutations" would let the animal be released.
   const text = await findPetGenomeTextByHash(pet.content_hash);
   const sameAsFile = text ? genomeRows(text).join('|') === g.genome.join('|') : null;
+  if (sameAsFile === false && text) {
+    const differ = countDifferences(genomeRows(text), g.genome);
+    return {
+      kind: 'partial',
+      pet,
+      problems: [
+        `${differ} gene${differ === 1 ? '' : 's'} on screen differ from the gene file (something covering the grid?)`,
+      ],
+    };
+  }
+  await storeMutations(pet.content_hash, g.mutated);
   return { kind: 'stored', pet, mutated: g.mutated, sameAsFile };
 }
 
 /**
- * The character name for a gene file built from the screen: the one on the
- * player's most recent imports, so the file hashes as the game's own would.
- * Empty when the player has never imported a file.
+ * The character name for a gene file built from the screen, so it hashes as
+ * the game's own file would. The character logged in last (Player.log) owns
+ * the stable on screen; without the log, the one on the most recent import.
+ * Empty when neither is known: the player is asked to fill it in.
  */
-async function currentCharacter(): Promise<string> {
+export async function screenCharacter(): Promise<string> {
+  try {
+    const logs = await readGameLogs();
+    const fromLog = logs.ok ? lastLoginCharacter(logs.logs.player) : null;
+    if (fromLog) return fromLog;
+  } catch {
+    // No log to read: fall back to the imports.
+  }
   const rows = await getDb().select<{ genome_text: string }[]>(
     `SELECT genome_text FROM pets WHERE genome_text LIKE '%Character=%' ORDER BY id DESC LIMIT 1`,
   );
@@ -228,14 +262,21 @@ async function currentCharacter(): Promise<string> {
 /**
  * Add a pet from a Genetics window read: the alternative to the gene file
  * for players who cannot save it (VIP-only in game). `name` is the animal's
- * name as shown in game; it goes into the file, so it must match exactly
- * for a later real file to be recognised as the same animal.
+ * name as shown in game and `character` its owner; both go into the file,
+ * so they must match the game exactly for a later real file to be
+ * recognised as the same animal.
  */
-export async function importFromScreen(genome: ScreenGenome, name: string): Promise<{ ok: boolean; text: string }> {
+export async function importFromScreen(
+  genome: ScreenGenome,
+  name: string,
+  character: string,
+): Promise<{ ok: boolean; text: string }> {
   const entity = name.trim();
   if (!entity) return { ok: false, text: 'Give the animal its in-game name first.' };
+  const owner = character.trim();
+  if (!owner) return { ok: false, text: 'Give the name of the character that owns it first.' };
   const content = buildGenomeFile({
-    character: await currentCharacter(),
+    character: owner,
     entity,
     species: genome.species,
     rows: genome.rows,
@@ -244,7 +285,12 @@ export async function importFromScreen(genome: ScreenGenome, name: string): Prom
   if (result.status !== 'success') return { ok: false, text: result.message };
   await storeMutations(await sha256Hex(content), genome.mutated);
   await appState.loadPets();
-  return { ok: true, text: `Added ${result.name ?? entity}.` };
+  const unknown = genome.rows.reduce((n, r) => n + (r.match(/\?/g)?.length ?? 0), 0);
+  const note =
+    unknown > 0
+      ? ` ${unknown} gene${unknown === 1 ? ' was' : 's were'} read as unknown (?): if the game shows ${unknown === 1 ? 'it' : 'them'} as known, a covered symbol was misread.`
+      : '';
+  return { ok: true, text: `Added ${result.name ?? entity}.${note}` };
 }
 
 export async function panelRecordFor(contentHash: string): Promise<PanelRecord | null> {
@@ -308,7 +354,10 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
 
   if (appearanceSpecies(pet.species)) {
     try {
-      read.look = await pairOnScreen(pet);
+      // Inferred, not confirmed: the player never sees which look was taken,
+      // and a quick press after selecting the next animal can come before
+      // the game has logged its look, leaving only the previous one.
+      read.look = await pairOnScreen(pet, undefined, false, 'inferred');
     } catch (err) {
       read.look = { kind: 'error', reason: String(err) };
     }
@@ -341,7 +390,10 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
   if (!pet.attributes_measured && Object.keys(fields.attributes).length > 0 && read.panelProblems.length === 0) {
     const values = Object.fromEntries(Object.entries(fields.attributes).map(([k, a]) => [k, a.value]));
     await appState.updatePet(pet.id, { attributes: values });
-    read.attributes = { kind: 'filled' };
+    const capped = Object.entries(fields.attributes)
+      .filter(([, a]) => a.capped)
+      .map(([k]) => k);
+    read.attributes = { kind: 'filled', capped };
   } else if (pet.attributes_measured) {
     read.attributes = compareAttributes(pet, fields.attributes);
   }

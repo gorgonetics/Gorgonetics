@@ -175,6 +175,22 @@ export function parsePlayerLog(text: string, species: readonly AppearanceSpecies
   return out;
 }
 
+const LOGIN_CHARACTER = /Logged in as character (.+?)\. Time UTC=/;
+
+/**
+ * The character of the last login in a `Player.log`, or null without one.
+ * The animals in the stable on screen are that character's, and the game
+ * writes its name into their gene files as `Character=`.
+ */
+export function lastLoginCharacter(text: string): string | null {
+  let last: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const m = LOGIN_CHARACTER.exec(line);
+    if (m) last = m[1].trim() || last;
+  }
+  return last;
+}
+
 /** Every `Saved genome` line in a chat log, in order. */
 export function parseChatLog(text: string): GenomeSave[] {
   const out: GenomeSave[] = [];
@@ -302,7 +318,6 @@ function ownDescriptorBodies(line: string, opener: string): string[] {
     const open = start + opener.length;
     const close = matchingParen(line, open);
     if (close < 0) return bodies;
-    // `Mount=@Horse2(` and the like: part of another character's appearance.
     // `Mount=@Horse2(` and the like belong to another character's appearance.
     if (!line.slice(0, start).endsWith('=')) bodies.push(line.slice(open, close));
     from = close + 1;

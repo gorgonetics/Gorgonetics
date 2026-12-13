@@ -50,7 +50,8 @@ pub struct GeneticsRead {
 
 /// Find the game window, capture it, and read the stable panel.
 pub fn read_stable_panel(captures: &Path) -> Result<StablePanel, String> {
-    read_panel(&capture_game()?, captures)
+    prune_captures(captures);
+    read_panel(&capture_game()?.0, captures)
 }
 
 /// Read the stable panel from a captured frame.
@@ -270,6 +271,29 @@ pub fn captures_dir(cache: PathBuf) -> PathBuf {
     cache.join("captures")
 }
 
+/// Captures older than this were never attached to a pet (no match, portrait
+/// switched off, a duplicate view) and are only taking space.
+const CAPTURE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Delete captures older than `CAPTURE_MAX_AGE`. Best effort: errors are ignored.
+pub fn prune_captures(captures: &Path) {
+    let Ok(entries) = std::fs::read_dir(captures) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > CAPTURE_MAX_AGE);
+        if old && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn now_millis() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -278,25 +302,27 @@ fn now_millis() -> u128 {
 }
 
 /// The visible Project Gorgon window, captured. An exact title wins over
-/// titles that merely contain it (a browser tab on the wiki, say).
-pub fn capture_game() -> Result<RgbaImage, String> {
+/// titles that merely contain it (a browser tab on the wiki, say). Returns
+/// the title too, so the player can see which window was taken.
+pub fn capture_game() -> Result<(RgbaImage, String), String> {
     let windows = xcap::Window::all().map_err(|e| format!("could not list windows: {e}"))?;
-    let mut candidates: Vec<(bool, xcap::Window)> = Vec::new();
+    let mut candidates: Vec<(bool, String, xcap::Window)> = Vec::new();
     for w in windows {
         let title = w.title().unwrap_or_default();
         if !title.to_lowercase().contains("project gorgon") || w.is_minimized().unwrap_or(true) {
             continue;
         }
-        candidates.push((title.trim() == "Project Gorgon", w));
+        candidates.push((title.trim() == "Project Gorgon", title, w));
     }
-    candidates.sort_by_key(|(exact, _)| !*exact);
-    let (_, window) = candidates
+    candidates.sort_by_key(|(exact, _, _)| !*exact);
+    let (_, title, window) = candidates
         .into_iter()
         .next()
         .ok_or("No visible Project Gorgon window found. Is the game running and not minimised?")?;
-    window
+    let image = window
         .capture_image()
-        .map_err(|e| format!("could not capture the game window: {e}"))
+        .map_err(|e| format!("could not capture the game window: {e}"))?;
+    Ok((image, title))
 }
 
 fn is_black(img: &RgbaImage, x: u32, y: u32) -> bool {
@@ -707,7 +733,30 @@ fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Op
     // Anything else is a symbol that is none of these: the game's unknown
     // gene (a filled disc with a dark "?" on it, per Javier) reads as '?',
     // which is also what the gene file writes for it.
-    let classify = |cx: f32, cy: f32| -> Option<char> {
+    // Share of the rim's lit samples that are red: a mutated symbol's rim is
+    // drawn red, so this finds it from the cell even when its ring broke
+    // apart and was never seen as a blob.
+    let red_share = |cx: f32, cy: f32| -> f32 {
+        let (mut lit_n, mut red) = (0, 0);
+        for i in 0..32 {
+            let a = i as f32 * std::f32::consts::TAU / 32.0;
+            for r in [size * 0.38, size * 0.43, size * 0.48] {
+                let (x, y) = ((cx + r * a.cos()).round() as i64, (cy + r * a.sin()).round() as i64);
+                if x < 0 || y < 0 || x >= frame.width() as i64 || y >= frame.height() as i64 {
+                    continue;
+                }
+                let p = frame.get_pixel(x as u32, y as u32);
+                if is_red(p) {
+                    red += 1;
+                    lit_n += 1;
+                } else if lit(x as f32, y as f32) {
+                    lit_n += 1;
+                }
+            }
+        }
+        if lit_n == 0 { 0.0 } else { red as f32 / lit_n as f32 }
+    };
+    let classify = |cx: f32, cy: f32| -> Option<(char, bool)> {
         // The expected centre can be a pixel or two off (estimated from the
         // grid, which a thin ring does not forgive): centre on the offset
         // where the rim is brightest.
@@ -727,7 +776,7 @@ fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Op
         }
         let centre = share(cx, cy, 0.0, size * 0.1);
         let inner = share(cx, cy, size * 0.18, size * 0.3);
-        Some(if centre >= 0.95 && inner >= 0.95 {
+        let letter = if centre >= 0.95 && inner >= 0.95 {
             'D'
         } else if centre < 0.1 && inner < 0.4 {
             'R'
@@ -735,33 +784,46 @@ fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Op
             'x'
         } else {
             '?'
-        })
+        };
+        Some((letter, red_share(cx, cy) >= 0.34))
     };
     // Rows run past the last position any blob was found at when only
     // hollow symbols sit there; the grid has at most 12 letters (A-L).
     let max_pos = 47;
+    let gene_id = |row: usize, pos: usize| format!("{:02}{}{}", row + 1, (b'A' + (pos / 4) as u8) as char, pos % 4 + 1);
+    let mut mutated = std::collections::BTreeSet::new();
     for (r, row) in grid.iter_mut().enumerate() {
         for (p, c) in row.iter_mut().enumerate() {
             if *c == PLACED || *c == UNREAD {
-                *c = classify(centre_x(p), rows[r]).unwrap_or(UNREAD);
+                *c = match classify(centre_x(p), rows[r]) {
+                    Some((letter, red)) => {
+                        if red {
+                            mutated.insert(gene_id(r, p));
+                        }
+                        letter
+                    }
+                    None => UNREAD,
+                };
             }
         }
         while row.len() <= max_pos {
             match classify(centre_x(row.len()), rows[r]) {
-                Some(c) => row.push(c),
+                Some((letter, red)) => {
+                    if red {
+                        mutated.insert(gene_id(r, row.len()));
+                    }
+                    row.push(letter)
+                }
                 None => break,
             }
         }
     }
     let genome = grid.into_iter().map(|r| r.into_iter().collect()).collect();
-    let mut mutated = Vec::new();
+    // Red blobs too: a mutated symbol found whole as a blob, whatever its cell read.
     for b in symbols.iter().filter(|b| b.5 * 3 >= b.4) {
-        let row = nearest(&rows, b.1) + 1;
-        let pos = index(b.0);
-        let letter = (b'A' + (pos / 4) as u8) as char;
-        mutated.push(format!("{row:02}{letter}{}", pos % 4 + 1));
+        mutated.insert(gene_id(nearest(&rows, b.1), index(b.0)));
     }
-    mutated.sort();
+    let mutated: Vec<String> = mutated.into_iter().collect();
     let columns = positions.iter().map(|&x| index(x)).max().map_or(0, |m| m + 1);
     Some(GeneticsRead { name, mutated, rows: rows.len(), columns, symbols: symbols.len(), genome })
 }
