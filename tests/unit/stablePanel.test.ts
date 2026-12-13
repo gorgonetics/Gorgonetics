@@ -144,3 +144,16 @@ describe('fixBreedPrefix', () => {
     expect(fixBreedPrefix('Roach')).toBe('Roach');
   });
 });
+
+describe('values OCR reads as letters', () => {
+  it('reads "Temperament O" as 0 and an "I" value as 1', () => {
+    const p = parseStablePanel([
+      { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+      { text: 'Temperament O', x: 10, y: 249, w: 133, h: 20 },
+      { text: 'Toughness', x: 10, y: 283, w: 88, h: 20 },
+      { text: 'I', x: 132, y: 285, w: 8, h: 15 },
+    ]);
+    expect(p.attributes.temperament).toEqual({ value: 0, capped: false });
+    expect(p.attributes.toughness).toEqual({ value: 1, capped: false });
+  });
+});

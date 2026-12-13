@@ -113,6 +113,11 @@ function asLabel(line: PanelLine): { label: string; rest: string } | null {
     const label = matchLabel(line.text.slice(0, colon));
     return label ? { label, rest: line.text.slice(colon + 1).trim() } : null;
   }
+  // A value OCR read as letters ("Temperament O" for 0): split off a last
+  // word that looks like a number, if what precedes it is a label.
+  const lettered = line.text.match(/^([A-Za-zæ ]+?)\s+([0-9OoIl|]{1,3}\+*)$/);
+  const lab = lettered ? matchLabel(lettered[1]) : null;
+  if (lettered && lab) return { label: lab, rest: lettered[2] };
   const m = line.text.match(/^([A-Za-zæ ]+?)\s*(\d.*)?$/);
   if (!m) return null;
   const label = matchLabel(m[1]);
@@ -121,7 +126,9 @@ function asLabel(line: PanelLine): { label: string; rest: string } | null {
 
 function parseAttribute(text: string): PanelAttribute | null {
   // OCR can double the plus ("100++").
-  const m = text.replace(/\s/g, '').match(/^(\d{1,3})(\+*)$/);
+  // Letters OCR reads for digits in this font: O for 0, I or l for 1.
+  const digits = text.replace(/\s/g, '').replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
+  const m = digits.match(/^(\d{1,3})(\+*)$/);
   if (!m) return null;
   return { value: Number(m[1]), capped: m[2].length > 0 };
 }
