@@ -397,6 +397,70 @@ fn cleanup_backup_on_launch(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(serde::Serialize)]
+struct LogChunk {
+    /// Text read from the start offset to the end of the file (lossy UTF-8).
+    text: String,
+    /// Offset to pass on the next call.
+    next_offset: u64,
+    /// True when the file shrank (the game restarted and rewrote it), so reading began again at 0.
+    reset: bool,
+}
+
+/// Read a text file from a byte offset to its end. The dev Player.log watcher
+/// polls this to tail the game's log without re-reading the whole file.
+#[tauri::command]
+fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
+    // Reads any path the webview names, so it stays out of release builds.
+    if !cfg!(debug_assertions) {
+        return Err("read_log_from is for dev builds only".into());
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(&path).map_err(|e| format!("open {path}: {e}"))?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let (start, reset) = if len < offset { (0, true) } else { (offset, false) };
+    file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let next_offset = start + buf.len() as u64;
+    Ok(LogChunk {
+        text: String::from_utf8_lossy(&buf).into_owned(),
+        next_offset,
+        reset,
+    })
+}
+
+#[derive(serde::Serialize)]
+struct FileTime {
+    name: String,
+    /// Modification time, UTC milliseconds since the epoch.
+    modified_ms: u64,
+}
+
+/// Names and modification times of the `Genes_*.txt` files in a folder: the
+/// save time of each genome when the chat log has no line for it.
+#[tauri::command]
+fn list_genome_saves(dir: String) -> Result<Vec<FileTime>, String> {
+    if !cfg!(debug_assertions) {
+        return Err("list_genome_saves is for dev builds only".into());
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| format!("read {dir}: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("Genes_") && name.ends_with(".txt")) {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        let modified_ms = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis() as u64;
+        out.push(FileTime { name, modified_ms });
+    }
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -408,7 +472,9 @@ pub fn run() {
             write_zip,
             backup_before_update,
             get_update_backup,
-            cleanup_update_backup
+            cleanup_update_backup,
+            read_log_from,
+            list_genome_saves
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
