@@ -41,6 +41,10 @@ export function genomeProblems(rows: readonly string[], species: ScreenSpecies):
         ? `row ${short[0]} is cut off`
         : `rows ${short.slice(0, 6).join(', ')}${short.length > 6 ? '…' : ''} are cut off`,
     );
+  // Longer than the species has: something else beside the grid was taken
+  // for symbols.
+  const long = layout.flatMap((n, i) => (rows[i] !== undefined && rows[i].length > n ? [i + 1] : []));
+  if (long.length > 0) problems.push(`row${long.length === 1 ? '' : 's'} ${long.slice(0, 6).join(', ')} read too long`);
   const unread = rows.reduce((n, r) => n + (r.match(/_/g)?.length ?? 0), 0);
   if (unread > 0)
     problems.push(`${unread} gene${unread === 1 ? '' : 's'} could not be read (something covering the grid?)`);

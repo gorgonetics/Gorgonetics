@@ -58,3 +58,10 @@ describe('genome layout', () => {
     }
   });
 });
+
+describe('genome problems', () => {
+  it('flags a row read longer than the species has', () => {
+    const rows = GENOME_LAYOUT.beewasp.map((n) => 'D'.repeat(n));
+    expect(genomeProblems([`${rows[0]}R`, ...rows.slice(1)], 'beewasp')).toEqual(['row 1 read too long']);
+  });
+});

@@ -478,7 +478,20 @@ fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Op
     // gene (a filled disc with a dark "?" on it, per Javier) reads as '?',
     // which is also what the gene file writes for it.
     let classify = |cx: f32, cy: f32| -> Option<char> {
-        let rim = share(cx, cy, size * 0.38, size * 0.48);
+        // The expected centre can be a pixel or two off (estimated from the
+        // grid, which a thin ring does not forgive): centre on the offset
+        // where the rim is brightest.
+        let d = (size * 0.12).max(1.0);
+        let (mut rim, mut cx, mut cy) = (share(cx, cy, size * 0.38, size * 0.48), cx, cy);
+        let (x0, y0) = (cx, cy);
+        for dx in [-d, -d / 2.0, 0.0, d / 2.0, d] {
+            for dy in [-d, -d / 2.0, 0.0, d / 2.0, d] {
+                let r = share(x0 + dx, y0 + dy, size * 0.38, size * 0.48);
+                if r > rim {
+                    (rim, cx, cy) = (r, x0 + dx, y0 + dy);
+                }
+            }
+        }
         if rim < 0.4 {
             return None;
         }
