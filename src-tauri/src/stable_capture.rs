@@ -97,14 +97,82 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
 }
 
 /// Move a capture into a pet's image folder; returns its new file name.
-pub fn attach(captures: &Path, images: &Path, name: &str) -> Result<String, String> {
+/// Below this, a new portrait shows the same view as one already saved.
+/// Measured: the same animal re-read seconds or minutes apart (idle
+/// movement, crop a pixel off) scores 0.8-5.0; different animals 12 and up.
+pub const SAME_PORTRAIT: f32 = 8.0;
+
+#[derive(Serialize, Debug)]
+pub struct Attached {
+    /// The file now in the pet's images, or None when it was a duplicate.
+    pub filename: Option<String>,
+    /// The saved portrait it matched, when skipped.
+    pub same_as: Option<String>,
+}
+
+/// Move a captured portrait into a pet's images, unless one of its saved
+/// stable portraits already shows the same view (then it is discarded).
+pub fn attach(captures: &Path, images: &Path, name: &str) -> Result<Attached, String> {
     if name.contains(['/', '\\']) || name.contains("..") {
         return Err("invalid capture name".into());
     }
+    let source = captures.join(name);
+    if let Ok(new) = xcap::image::open(&source).map(|i| i.to_rgba8()) {
+        let saved = std::fs::read_dir(images).into_iter().flatten().flatten();
+        for entry in saved {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            if !file.starts_with("stable-") {
+                continue;
+            }
+            let Ok(old) = xcap::image::open(entry.path()).map(|i| i.to_rgba8()) else { continue };
+            if portrait_difference(&new, &old) < SAME_PORTRAIT {
+                let _ = std::fs::remove_file(&source);
+                return Ok(Attached { filename: None, same_as: Some(file) });
+            }
+        }
+    }
     std::fs::create_dir_all(images).map_err(|e| e.to_string())?;
     let target = format!("stable-{name}");
-    std::fs::rename(captures.join(name), images.join(&target)).map_err(|e| e.to_string())?;
-    Ok(target)
+    std::fs::rename(&source, images.join(&target)).map_err(|e| e.to_string())?;
+    Ok(Attached { filename: Some(target), same_as: None })
+}
+
+/// How different two portraits look, 0 (same) to 255: both shrunk to a
+/// small greyscale thumbnail and compared pixel by pixel, so the animal's
+/// idle movement counts for little and a turned camera for a lot. Crops of
+/// clearly different shape count as entirely different.
+pub fn portrait_difference(a: &RgbaImage, b: &RgbaImage) -> f32 {
+    let ratio = |i: &RgbaImage| i.width() as f32 / i.height().max(1) as f32;
+    if (ratio(a) / ratio(b) - 1.0).abs() > 0.25 {
+        return 255.0;
+    }
+    const N: u32 = 24;
+    let thumb = |i: &RgbaImage| {
+        let small = imageops::resize(i, N, N, imageops::FilterType::Triangle);
+        small.pixels().map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0).collect::<Vec<f32>>()
+    };
+    let (ta, tb) = (thumb(a), thumb(b));
+    // The crop is trimmed to the animal, so the same view can land a
+    // pixel or two off between reads: take the best of small shifts.
+    let n = N as i32;
+    let mut best = f32::MAX;
+    for dx in -2..=2 {
+        for dy in -2..=2 {
+            let (mut sum, mut count) = (0.0, 0);
+            for y in 0..n {
+                for x in 0..n {
+                    let (u, v) = (x + dx, y + dy);
+                    if u < 0 || v < 0 || u >= n || v >= n {
+                        continue;
+                    }
+                    sum += (ta[(y * n + x) as usize] - tb[(v * n + u) as usize]).abs();
+                    count += 1;
+                }
+            }
+            best = best.min(sum / count as f32);
+        }
+    }
+    best
 }
 
 pub fn captures_dir(cache: PathBuf) -> PathBuf {
@@ -534,4 +602,28 @@ fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Op
     mutated.sort();
     let columns = positions.iter().map(|&x| index(x)).max().map_or(0, |m| m + 1);
     Some(GeneticsRead { name, mutated, rows: rows.len(), columns, symbols: symbols.len(), genome })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xcap::image::Rgba;
+
+    fn blob(w: u32, h: u32, x0: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            if x >= x0 && x < x0 + w / 3 && y > h / 4 && y < h * 3 / 4 { Rgba([200, 150, 90, 255]) } else { Rgba([10, 10, 10, 255]) }
+        })
+    }
+
+    #[test]
+    fn portraits_of_the_same_view_match_and_others_do_not() {
+        let a = blob(300, 180, 60);
+        assert_eq!(portrait_difference(&a, &a), 0.0);
+        // Shifted a few pixels (crop trimmed differently): still the same view.
+        assert!(portrait_difference(&a, &blob(300, 180, 66)) < SAME_PORTRAIT);
+        // Animal elsewhere in the frame: a different view.
+        assert!(portrait_difference(&a, &blob(300, 180, 180)) >= SAME_PORTRAIT);
+        // Crop of another shape: different.
+        assert_eq!(portrait_difference(&a, &blob(180, 300, 60)), 255.0);
+    }
 }

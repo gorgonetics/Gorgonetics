@@ -465,7 +465,7 @@ async fn read_stable_panel(app: tauri::AppHandle) -> Result<stable_capture::Stab
 
 /// Move a capture from `read_stable_panel` into a pet's image folder.
 #[tauri::command]
-fn attach_capture(app: tauri::AppHandle, pet_id: i64, name: String) -> Result<String, String> {
+fn attach_capture(app: tauri::AppHandle, pet_id: i64, name: String) -> Result<stable_capture::Attached, String> {
     if pet_id <= 0 {
         return Err("invalid pet id".into());
     }

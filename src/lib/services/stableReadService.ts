@@ -313,9 +313,18 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
 
   if (options.portrait && capture.portrait) {
     try {
-      const filename = await invoke<string>('attach_capture', { petId: pet.id, name: capture.portrait });
-      await addCapturedImage(pet.id, filename, `Stable portrait ${new Date().toLocaleString()}`);
-      read.portrait = { ok: true, text: 'Portrait added to the gallery.' };
+      const attached = await invoke<{ filename: string | null; same_as: string | null }>('attach_capture', {
+        petId: pet.id,
+        name: capture.portrait,
+      });
+      if (attached.filename) {
+        await addCapturedImage(pet.id, attached.filename, `Stable portrait ${new Date().toLocaleString()}`);
+        read.portrait = { ok: true, text: 'Portrait added to the gallery.' };
+      } else {
+        // Same view as a portrait already saved: rotate the camera in game
+        // for a new one.
+        read.portrait = { ok: true, text: 'Portrait not added: the gallery already has this view.' };
+      }
     } catch (err) {
       read.portrait = { ok: false, text: `Portrait not saved: ${String(err)}` };
     }
