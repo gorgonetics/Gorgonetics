@@ -21,10 +21,10 @@ import {
   expectedBreedCode,
   MANUAL_WINDOW_MS,
   type ManualPick,
-  type ObservationStatus,
   observationKey,
   observationsFromPairs,
   pickManual,
+  pickShownInStable,
   toObservation,
 } from '#lib/utils/appearanceCapture.js';
 import {
@@ -261,15 +261,15 @@ export type OnScreenResult =
 /**
  * The player says `pet` is on screen in the stable: pair it with the look
  * logged in the last minute. With `chosenKey`, store that candidate (after
- * a `choose` answer). Stored as confirmed, unless `status` says otherwise: Read
- * stable picks the look without the player seeing it, so it stores inferred. With `replace`, the pet's other looks
+ * a `choose` answer). Stored as confirmed. With `mode` 'stable-panel' (Read stable)
+ * the newest look is taken, as the animal open in the stable. With `replace`, the pet's other looks
  * are removed once the new one is stored (correcting a wrong pairing).
  */
 export async function pairOnScreen(
   pet: Pet,
   chosenKey?: string,
   replace = false,
-  status: ObservationStatus = 'confirmed',
+  mode: 'manual' | 'stable-panel' = 'manual',
 ): Promise<OnScreenResult> {
   const species = appearanceSpecies(pet.species);
   if (!species) return { kind: 'error', reason: 'Only horses, bees and wasps are studied.' };
@@ -279,7 +279,10 @@ export async function pairOnScreen(
   const descriptors = parsePlayerLog(read.logs.player, [species]);
   const candidates = recentViews(descriptors, species, Date.now(), MANUAL_WINDOW_MS);
   const ownerOfKey = new Map((await listObservations()).map((o) => [o.descriptor_key, o.content_hash]));
-  const pick: ManualPick = pickManual(pet, candidates, ownerOfKey);
+  // Read stable knows the animal is the one open in the stable, so the newest
+  // look is its own; a manual pair only knows it loaded in the last minute.
+  const pick: ManualPick =
+    mode === 'stable-panel' ? pickShownInStable(pet, candidates, ownerOfKey) : pickManual(pet, candidates, ownerOfKey);
 
   let descriptor: AnimalDescriptor | undefined;
   if (pick.kind === 'none') return { kind: 'error', reason: pick.reason };
@@ -288,7 +291,7 @@ export async function pairOnScreen(
     descriptor = chosenKey ? pick.descriptors.find((d) => d.key === chosenKey) : undefined;
     if (!descriptor) return { kind: 'choose', descriptors: pick.descriptors };
   }
-  await recordObservations([toObservation(pet.content_hash, descriptor, status, 'manual', null)]);
+  await recordObservations([toObservation(pet.content_hash, descriptor, 'confirmed', 'manual', null)]);
   if (replace) {
     // A correction: the look just confirmed supersedes this pet's others.
     for (const o of await observationsFor(pet.content_hash)) {

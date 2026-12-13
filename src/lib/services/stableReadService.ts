@@ -354,10 +354,9 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
 
   if (appearanceSpecies(pet.species)) {
     try {
-      // Inferred, not confirmed: the player never sees which look was taken,
-      // and a quick press after selecting the next animal can come before
-      // the game has logged its look, leaving only the previous one.
-      read.look = await pairOnScreen(pet, undefined, false, 'inferred');
+      // Opening the animal in the stable logs its look, so the newest one is
+      // its own (see pickShownInStable for when it is not).
+      read.look = await pairOnScreen(pet, undefined, false, 'stable-panel');
     } catch (err) {
       read.look = { kind: 'error', reason: String(err) };
     }

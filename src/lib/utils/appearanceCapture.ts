@@ -124,6 +124,39 @@ export function pickManual(
   return free.length === 1 ? { kind: 'one', descriptor: free[0] } : { kind: 'choose', descriptors: free };
 }
 
+/**
+ * The look of the animal open in the stable panel (Read stable): the last
+ * one of its species logged. Opening an animal in the stable loads its
+ * model, so the newest look is the one on screen, unless the player mounted
+ * another animal since. That case is caught when the newest look is of
+ * another breed, or is already stored for another genome.
+ */
+export function pickShownInStable(
+  pet: Pick<Pet, 'species' | 'breed' | 'content_hash'>,
+  candidates: readonly AnimalDescriptor[],
+  ownerOfKey: ReadonlyMap<string, string>,
+): ManualPick {
+  const newest = candidates[0];
+  if (!newest) {
+    return { kind: 'none', reason: 'No look of this species was logged in the last minute.' };
+  }
+  const breed = expectedBreedCode(pet);
+  if (breed && newest.breed !== breed) {
+    return {
+      kind: 'none',
+      reason: `The last look logged is not of breed ${breed}. Mounted another animal since opening the stable? Select it again and read.`,
+    };
+  }
+  const owner = ownerOfKey.get(newest.key);
+  if (owner && owner !== pet.content_hash) {
+    return {
+      kind: 'none',
+      reason: 'The last look logged is already recorded for another animal. Select this one again and read.',
+    };
+  }
+  return { kind: 'one', descriptor: newest };
+}
+
 /** Stabled, captured animals of a studied species with no stored look: the "view it" queue. */
 export function needsAppearance(pets: readonly Pet[], observed: ReadonlySet<string>): Pet[] {
   return pets.filter(
@@ -134,4 +167,44 @@ export function needsAppearance(pets: readonly Pet[], observed: ReadonlySet<stri
 /** Stabled, captured animals with no attribute readings: the "enter attributes" queue. */
 export function needsAttributes(pets: readonly Pet[]): Pet[] {
   return pets.filter((p) => p.stabled && !p.wild && !p.attributes_measured);
+}
+
+/** Every stored sighting of one look (one descriptor key) of a genome. */
+export interface LookSightings<T> {
+  /** The row shown: the newest confirmed sighting, else the newest. */
+  look: T;
+  /** Row ids of every sighting, to remove the look as a whole. */
+  ids: number[];
+  confirmed: boolean;
+  /** ISO UTC of the newest sighting. */
+  lastSeen: string;
+}
+
+/**
+ * Stored looks of one genome as the player should see them: one entry per
+ * distinct look, however often it was seen. Every sighting stays stored (a
+ * look seen again unchanged is the study's determinism check); this only
+ * stops the same look being listed once per sighting. Newest first.
+ */
+export function groupSightings<
+  T extends Pick<AppearanceObservation, 'descriptor_key' | 'viewed_at' | 'status'> & { id: number },
+>(looks: readonly T[]): LookSightings<T>[] {
+  const byKey = new Map<string, T[]>();
+  for (const l of looks) {
+    const list = byKey.get(l.descriptor_key);
+    if (list) list.push(l);
+    else byKey.set(l.descriptor_key, [l]);
+  }
+  const out: LookSightings<T>[] = [];
+  for (const list of byKey.values()) {
+    const newest = [...list].sort((a, b) => b.viewed_at.localeCompare(a.viewed_at));
+    const confirmed = newest.find((l) => l.status === 'confirmed');
+    out.push({
+      look: confirmed ?? newest[0],
+      ids: newest.map((l) => l.id),
+      confirmed: confirmed !== undefined,
+      lastSeen: newest[0].viewed_at,
+    });
+  }
+  return out.sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
 }

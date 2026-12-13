@@ -18,6 +18,7 @@ import {
 } from '#lib/services/appearanceService.js';
 import { refreshObserved, screenshotOnRecord, screenshotPet } from '#lib/stores/appearance.js';
 import type { Pet } from '#lib/types/index.js';
+import { groupSightings } from '#lib/utils/appearanceCapture.js';
 import type { AnimalDescriptor } from '#lib/utils/appearanceLog.js';
 import { isTauri } from '#lib/utils/environment.js';
 import {
@@ -79,10 +80,13 @@ async function screenshot(): Promise<void> {
   busy = false;
 }
 
-async function remove(id: number): Promise<void> {
+/** One entry per distinct look: the same look seen again is not listed twice. */
+const sightings = $derived(groupSightings(looks));
+
+async function remove(ids: readonly number[]): Promise<void> {
   busy = true;
   try {
-    await deleteObservation(id);
+    for (const id of ids) await deleteObservation(id);
     confirmRemove = null;
     message = { ok: true, text: 'Look removed.' };
     await load(pet.content_hash);
@@ -160,20 +164,31 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
     </p>
   {/if}
 
-  {#each looks as look (look.id)}
+  {#if sightings.length > 1}
+    <p class="rl-meta" data-testid="recorded-look-conflict">
+      These looks differ, so at most one is this animal's. Remove the wrong one.
+    </p>
+  {/if}
+
+  {#each sightings as sighting (sighting.look.descriptor_key)}
+    {@const look = sighting.look}
     {@const groups = groupLook(look.params)}
     <article class="rl-card" data-testid="recorded-look-entry">
       <header class="rl-head">
-        <span class="rl-status" class:confirmed={look.status === 'confirmed'}>
-          {#if look.status === 'confirmed'}<Check size={12} /> Confirmed{:else}<Eye size={12} /> Inferred{/if}
+        <span class="rl-status" class:confirmed={sighting.confirmed}>
+          {#if sighting.confirmed}<Check size={12} /> Confirmed{:else}<Eye size={12} /> Inferred{/if}
         </span>
         <span class="rl-meta">
-          {look.source === 'save' ? 'from a gene save' : look.status === 'confirmed' ? 'seen on screen' : 'read from the stable'} · {when(look.viewed_at)}
+          {#if sighting.ids.length > 1}
+            seen {sighting.ids.length} times · last {when(sighting.lastSeen)}
+          {:else}
+            {look.source === 'save' ? 'from a gene save' : look.status === 'confirmed' ? 'seen on screen' : 'read from the stable'} · {when(look.viewed_at)}
+          {/if}
         </span>
         <span class="rl-actions">
           {#if confirmRemove === look.id}
             <span class="rl-meta">Remove?</span>
-            <button type="button" class="rl-btn danger" disabled={busy} onclick={() => remove(look.id)}>Yes</button>
+            <button type="button" class="rl-btn danger" disabled={busy} onclick={() => remove(sighting.ids)}>Yes</button>
             <button type="button" class="rl-btn" onclick={() => { confirmRemove = null; }}>No</button>
           {:else}
             <button
