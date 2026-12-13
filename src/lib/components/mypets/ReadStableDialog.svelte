@@ -66,6 +66,13 @@ async function readNow(): Promise<void> {
     entries = [entry, ...entries].slice(0, 30);
     await refreshObserved();
     await refreshMutations();
+    // With auto-share on, publish what was just read (look, mutations,
+    // parents, attributes) for this pet: a correction if it is shared
+    // already. In the background; it never fails the read.
+    if (result.ok && result.read.pet) {
+      const petId = result.read.pet.id;
+      void import('#lib/services/autoShare.js').then((m) => m.autoShareImportedPets([petId]));
+    }
   } catch (err) {
     entries = [{ id, at: new Date(), error: String(err) }, ...entries];
   } finally {

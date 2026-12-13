@@ -9,7 +9,8 @@ import { HORSE_BREEDS, type Pet } from '#lib/types/index.js';
 import type { AnimalDescriptor, AppearancePair, AppearanceSpecies } from './appearanceLog.js';
 
 export type ObservationStatus = 'inferred' | 'confirmed';
-export type ObservationSource = 'save' | 'manual';
+/** `community`: published with a shared pet's catalogue entry and imported with it. */
+export type ObservationSource = 'save' | 'manual' | 'community';
 
 /** One stored look of a genome, as `appearance_observations` holds it. */
 export interface AppearanceObservation {

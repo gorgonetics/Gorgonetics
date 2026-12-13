@@ -228,7 +228,17 @@ join on every read).
   before.
 - **Privacy.** No view time at all: the field holds only the look and its
   status. No character name beyond what the shared pet already carries.
-- **Open: encoding of `appearance`** (undecided, 2026-12-12).
+- **Decided (2026-12-13), as built.** `appearance` is `{ look, status }`: the
+  canonical descriptor string (rules: length ≤ 4096 and a pattern) and
+  `confirmed`/`inferred`. Inferred looks are uploaded, never replacing a
+  confirmed one. The same docs also carry `mutations` (gene ids, ≤ 64,
+  checked per id by the reader) and `father`/`mother` (stable panel names).
+  A correction carries the previous extras forward, and the reader takes
+  each from the newest entry that has it. A full horse look passes the rules
+  in the emulator tests. With auto-share on, Read stable publishes right
+  after a read; otherwise the next share does. Imported community pets keep
+  the extras locally (look source `community`), never over the app's own.
+- **Open: encoding of `appearance`** (undecided, 2026-12-12; see above).
   - *Descriptor string*: compact; rules check length (`size() <= 4096`) and a
     `name=number;…` pattern; the app parses it back. Not readable or
     queryable per component in Firestore (the solver reads whole looks anyway).

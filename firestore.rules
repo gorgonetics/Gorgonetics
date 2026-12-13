@@ -80,7 +80,30 @@ service cloud.firestore {
         && data.appVersion.size() <= 32
         && data.uploadedAt is timestamp
         && data.uploadedAt == request.time
-        && data.uploaderUid == null;
+        && data.uploaderUid == null
+        && isValidExtras(data);
+    }
+
+    // What the game showed the uploader about the animal (design
+    // appearance-study-v1.md §4a), all optional. Rules have no loops, so
+    // the look is checked as one string against a pattern and the mutation
+    // list by size only; the client validates each gene id on read.
+    function isValidExtras(data) {
+      return (!('appearance' in data) || isValidLook(data.appearance))
+        && (!('mutations' in data) || (data.mutations is list && data.mutations.size() <= 64))
+        && (!('father' in data) || (data.father is string && data.father.size() <= 100))
+        && (!('mother' in data) || (data.mother is string && data.mother.size() <= 100));
+    }
+
+    // { look: canonical descriptor string, status: 'confirmed' | 'inferred' }.
+    // Same pattern as LOOK_PATTERN in src/lib/utils/shareExtras.ts.
+    function isValidLook(a) {
+      return a is map
+        && a.keys().hasOnly(['look', 'status'])
+        && a.look is string
+        && a.look.size() <= 4096
+        && a.look.matches('^(breed=[A-Za-z]{0,4}|species=beewasp)(;[a-z0-9_]{1,40}=-?[0-9][0-9.eE+-]{0,31})+$')
+        && a.status in ['confirmed', 'inferred'];
     }
 
     // A correction may not rewrite the identity of the pet it corrects —
@@ -151,7 +174,8 @@ service cloud.firestore {
                         'name', 'character', 'species', 'gender',
                         'breed', 'breeder', 'notes', 'tags', 'attributes',
                         'schemaVersion', 'appVersion',
-                        'uploadedAt', 'uploaderUid', 'contentHash'
+                        'uploadedAt', 'uploaderUid', 'contentHash',
+                        'appearance', 'mutations', 'father', 'mother'
                       ])
                  && (
                         (

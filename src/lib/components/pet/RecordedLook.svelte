@@ -183,7 +183,7 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
           {#if sighting.ids.length > 1}
             seen {sighting.ids.length} times · last {when(sighting.lastSeen)}
           {:else}
-            {look.source === 'save' ? 'from a gene save' : 'seen on screen'} · {when(look.viewed_at)}
+            {look.source === 'save' ? 'from a gene save' : look.source === 'community' ? 'from the community' : 'seen on screen'} · {when(look.viewed_at)}
           {/if}
         </span>
         <span class="rl-actions">

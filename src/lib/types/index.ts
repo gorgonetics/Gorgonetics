@@ -1,3 +1,4 @@
+import type { ShareExtras } from '#lib/utils/shareExtras.js';
 /**
  * Core type definitions for Gorgonetics.
  */
@@ -720,7 +721,11 @@ export interface DialogResult {
  * both halves and returns the combined record. The import / verify paths
  * require `genomeData` and throw if it's missing.
  */
-export interface SharedPet {
+/**
+ * A community catalogue entry. The optional look, mutations and parents
+ * (`ShareExtras`) are what the game showed the uploader about the animal.
+ */
+export interface SharedPet extends ShareExtras {
   contentHash: string;
   name: string;
   character: string;

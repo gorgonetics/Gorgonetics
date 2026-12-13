@@ -64,10 +64,19 @@ import {
   updatePet,
   uploadPet as uploadPetLocally,
 } from '#lib/services/petService.js';
+import { loadShareExtras, storeCommunityExtras } from '#lib/services/shareExtrasService.js';
 import { Gender, type ListPetsOpts, type Pet, type SharedPet, type SharedPetsPage } from '#lib/types/index.js';
 import { isPermissionDenied } from '#lib/utils/error.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import { ATTRIBUTE_KEYS, carriesReadings, mergeCorrectionIdentity } from '#lib/utils/sharedPet.js';
+import {
+  extrasPayload,
+  latestShareExtras,
+  mergeShareExtras,
+  readShareExtras,
+  type ShareExtras,
+  sameShareExtras,
+} from '#lib/utils/shareExtras.js';
 
 declare const __APP_VERSION__: string;
 const APP_VERSION = __APP_VERSION__;
@@ -116,7 +125,11 @@ export interface UploadResult {
  * payload). petService keeps these in sync at insert time, and the
  * import flow re-hashes via `verifySharedPet` to reject mismatched docs.
  */
-export async function uploadPet(pet: Pet, db: Firestore = defaultFirestore): Promise<UploadResult> {
+export async function uploadPet(
+  pet: Pet,
+  db: Firestore = defaultFirestore,
+  opts: { extras?: ShareExtras } = {},
+): Promise<UploadResult> {
   if (!pet.content_hash) {
     throw new Error('uploadPet: pet.content_hash is required');
   }
@@ -150,6 +163,9 @@ export async function uploadPet(pet: Pet, db: Firestore = defaultFirestore): Pro
   const metaRef = doc(db, META_COLLECTION, pet.content_hash);
   const genomeRef = doc(db, GENOME_COLLECTION, pet.content_hash);
   const payload = buildMetadataPayload(pet);
+  // The look, mutations and parents recorded for this genome. Best-effort:
+  // a failed local read publishes the metadata without them.
+  const localExtras = opts.extras ?? (await loadShareExtras(pet.content_hash).catch(() => ({}) as ShareExtras));
 
   // Read the current catalogue state for this hash: the base metadata doc
   // (ID == hash, written on first share), the genome blob, and any appended
@@ -162,7 +178,7 @@ export async function uploadPet(pet: Pet, db: Firestore = defaultFirestore): Pro
 
   if (!baseSnap.exists()) {
     // First share of this genome: metadata + blob written atomically.
-    return firstShare(pet, metaRef, genomeRef, payload, db);
+    return firstShare(pet, metaRef, genomeRef, { ...payload, ...extrasPayload(localExtras) }, db);
   }
 
   // Base exists → the genome blob must too, or the entry is half-published
@@ -179,8 +195,11 @@ export async function uploadPet(pet: Pet, db: Firestore = defaultFirestore): Pro
   // from the base entry — see mergeCorrectionIdentity). If it already
   // matches what we're publishing, this is an idempotent no-op.
   const base = toMetadataSharedPet(baseSnap);
-  const latest = mergeCorrectionIdentity(toMetadataSharedPet(pickLatestSnapshot([baseSnap, ...corrSnap.docs])), base);
-  if (metadataMatches(latest, pet)) {
+  const allSnaps = [baseSnap, ...corrSnap.docs];
+  const latest = mergeCorrectionIdentity(toMetadataSharedPet(pickLatestSnapshot(allSnaps)), base);
+  const published = latestShareExtras(newestFirst(allSnaps).map((s) => readShareExtras(s.data() ?? {})));
+  const extras = mergeShareExtras(localExtras, published);
+  if (metadataMatches(latest, pet) && sameShareExtras(extras, published)) {
     return { status: 'already-shared', contentHash: pet.content_hash };
   }
 
@@ -198,6 +217,7 @@ export async function uploadPet(pet: Pet, db: Firestore = defaultFirestore): Pro
   const correctionRef = doc(collection(db, META_COLLECTION));
   await setDoc(correctionRef, {
     ...payload,
+    ...extrasPayload(extras),
     notes: preservedNotes,
     name: base.name,
     character: base.character,
@@ -280,6 +300,11 @@ async function assertGenomeIntegrity(contentHash: string, genomeSnap: DocumentSn
 function snapshotMillis(snap: DocumentSnapshot<DocumentData>): number {
   const ts = snap.data()?.uploadedAt;
   return ts instanceof Timestamp ? ts.toMillis() : 0;
+}
+
+/** Snapshots sorted newest upload first. */
+function newestFirst(snaps: DocumentSnapshot<DocumentData>[]): DocumentSnapshot<DocumentData>[] {
+  return [...snaps].sort((a, b) => snapshotMillis(b) - snapshotMillis(a));
 }
 
 /** The most-recently-uploaded snapshot (latest-wins). Assumes a non-empty list. */
@@ -561,6 +586,9 @@ export async function getSharedPet(contentHash: string, db: Firestore = defaultF
   if (baseSnap.exists()) {
     pet = mergeCorrectionIdentity(pet, toMetadataSharedPet(baseSnap));
   }
+  // Each extra from the newest entry carrying it: a correction from an app
+  // that predates a field must not hide what an earlier entry published.
+  pet = { ...pet, ...latestShareExtras(newestFirst(metaSnaps).map((s) => readShareExtras(s.data() ?? {}))) };
   pet.contentHash = contentHash;
   const genomeData = genomeSnap.exists() ? (genomeSnap.data().genomeData as unknown) : undefined;
   pet.genomeData = typeof genomeData === 'string' ? genomeData : undefined;
@@ -654,6 +682,12 @@ export async function importCommunityPet(shared: SharedPet, opts: { tag?: string
     // local row pre-existed and the user's own edits are authoritative.
     if (upload.kind === 'created') {
       await applyImportMetadata(upload.pet_id, shared);
+    }
+    // The uploader's look, mutations and parents, where this app has none.
+    try {
+      await storeCommunityExtras(shared.contentHash, shared.name, shared);
+    } catch (err) {
+      console.warn('importCommunityPet: failed to store shared look/mutations/parents', err);
     }
 
     if (upload.kind === 'backfilled') {
@@ -900,5 +934,6 @@ function toMetadataSharedPet(snap: DocumentSnapshot<DocumentData>): SharedPet {
     // genomeData is intentionally absent on metadata-only reads.
     uploadedAt,
     uploaderUid: strOrNull(data.uploaderUid),
+    ...readShareExtras(data),
   };
 }
