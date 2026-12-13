@@ -1,7 +1,8 @@
 //! Read the game's stable panel from a screenshot (appearance study, design
 //! §1c): the animal open in the stable, its portrait, and the text beside
-//! it (name, parents, attributes). Text is read with Windows' built-in OCR;
-//! other platforms report the feature unavailable.
+//! it (name, parents, attributes), and the Genetics window beside it. Text
+//! is read with ocrs (pure Rust, models embedded), so it works on every
+//! desktop platform; the gene grid is read from pixel shapes, not OCR.
 //!
 //! The panel is found by its "Name:" label rather than a fixed position, so
 //! a moved panel or another UI scale still works. Everything is sized from
@@ -22,7 +23,7 @@ pub struct TextLine {
 
 #[derive(Serialize)]
 pub struct StablePanel {
-    /// Lines read from the panel, in the upscaled panel crop's pixels.
+    /// Lines read from the panel, in the panel crop's pixels.
     pub lines: Vec<TextLine>,
     /// File name under the captures folder of the cropped portrait, if the
     /// black preview box was found.
@@ -54,7 +55,7 @@ pub fn read_stable_panel(captures: &Path) -> Result<StablePanel, String> {
 
 /// Read the stable panel from a captured frame.
 pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, String> {
-    let full = ocr(frame)?;
+    let full = first_words(frame)?;
     let genetics = read_genetics(frame, &full);
     let label = full
         .iter()
@@ -70,15 +71,18 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
     let unit = label.h.max(8.0);
 
     // The panel: from just left of the labels to the value column's end, and
-    // down to the last attribute (about 32 label heights at any UI scale).
+    // down to the last attribute: about 32 label heights with a loose label
+    // box; ocrs boxes are tight (11-14 px at 1080p), so allow 44. Taking in a
+    // little more (the buttons below) does no harm. Read at native size:
+    // ocrs did best there on real captures (2x misread "44" as "MA").
     let x0 = (label.x - unit).max(0.0) as u32;
     let y0 = (label.y - unit).max(0.0) as u32;
-    let x1 = ((label.x + unit * 38.0) as u32).min(frame.width());
-    let y1 = ((label.y + unit * 34.0) as u32).min(frame.height());
+    let x1 = ((label.x + unit * 46.0) as u32).min(frame.width());
+    let y1 = ((label.y + unit * 44.0) as u32).min(frame.height());
     let panel = imageops::crop_imm(frame, x0, y0, x1 - x0, y1 - y0).to_image();
     // OCR misreads this font at its native size ("100" as "m"); twice the
     // size reads cleanly.
-    let big = imageops::resize(&panel, panel.width() * 2, panel.height() * 2, imageops::FilterType::CatmullRom);
+    let big = panel;
     let mut lines = ocr(&big)?;
     recover_lone_values(&big, &mut lines);
 
@@ -189,9 +193,10 @@ const ATTRIBUTE_WORDS: [&str; 9] = [
     "fertility",
 ];
 
-/// Windows OCR drops a value that is a lone short glyph ("0" seen): an
-/// attribute label with no number beside it. Re-read just that value cell,
-/// on its own and larger, and add what it finds as a line.
+/// An attribute label with no number beside it: the value was missed
+/// (Windows OCR, used before ocrs, dropped a lone "0"; ocrs has not so far).
+/// Re-read just that value cell, its glyphs written twice, and add what it
+/// finds as a line. Kept as a fallback.
 fn recover_lone_values(panel: &RgbaImage, lines: &mut Vec<TextLine>) {
     let has_digit = |t: &str| t.chars().any(|c| c.is_ascii_digit());
     let mut found = Vec::new();
@@ -371,46 +376,117 @@ pub fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32
     Some((x0, y0, x1 - x0, y1 - y0))
 }
 
-#[cfg(windows)]
-pub fn ocr(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
-    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
-    use windows::Storage::Streams::DataWriter;
+/// The OCR engine (ocrs, pure Rust; models embedded, CC-BY-SA 4.0, see
+/// resources/ocr/README.md). Loaded once, on first use.
+fn engine() -> Result<&'static ocrs::OcrEngine, String> {
+    static ENGINE: std::sync::OnceLock<Result<ocrs::OcrEngine, String>> = std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let load = |bytes: &'static [u8]| rten::Model::load_static_slice(bytes).map_err(|e| e.to_string());
+            ocrs::OcrEngine::new(ocrs::OcrEngineParams {
+                detection_model: Some(load(include_bytes!("../resources/ocr/text-detection.onnx"))?),
+                recognition_model: Some(load(include_bytes!("../resources/ocr/text-recognition.onnx"))?),
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| format!("OCR unavailable: {e}"))
+}
 
-    let err = |e: windows::core::Error| format!("OCR failed: {e}");
-    // OCR wants BGRA.
-    let mut bgra = img.as_raw().clone();
-    for px in bgra.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    let writer = DataWriter::new().map_err(err)?;
-    writer.WriteBytes(&bgra).map_err(err)?;
-    let buffer = writer.DetachBuffer().map_err(err)?;
-    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, img.width() as i32, img.height() as i32)
-        .map_err(err)?;
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(err)?;
-    let result = engine.RecognizeAsync(&bitmap).map_err(err)?.join().map_err(err)?;
+type Rects = Vec<rten_imageproc::RotatedRect>;
+
+/// Detected words grouped into lines, each line split where a gap wider
+/// than its height separates two columns (the stable list, the labels and
+/// the values sit side by side and ocrs would join them into one line).
+fn segments(engine: &ocrs::OcrEngine, input: &ocrs::OcrInput) -> Result<Vec<Rects>, String> {
+    use rten_imageproc::BoundingRect;
+    let words = engine.detect_words(input).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for line in result.Lines().map_err(err)? {
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for word in line.Words().map_err(err)? {
-            let r = word.BoundingRect().map_err(err)?;
-            x0 = x0.min(r.X);
-            y0 = y0.min(r.Y);
-            x1 = x1.max(r.X + r.Width);
-            y1 = y1.max(r.Y + r.Height);
+    for line in engine.find_text_lines(input, &words) {
+        let mut current: Rects = Vec::new();
+        let mut right = f32::MIN;
+        for word in line {
+            let r = word.bounding_rect();
+            if !current.is_empty() && r.left() - right > r.height() * 1.2 {
+                out.push(std::mem::take(&mut current));
+            }
+            right = r.right();
+            current.push(word);
         }
-        if x0 > x1 {
-            continue;
+        if !current.is_empty() {
+            out.push(current);
         }
-        out.push(TextLine { text: line.Text().map_err(err)?.to_string(), x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
     }
     Ok(out)
 }
 
-#[cfg(not(windows))]
-fn ocr(_img: &RgbaImage) -> Result<Vec<TextLine>, String> {
-    Err("Reading the stable panel needs Windows for now.".into())
+fn recognise(engine: &ocrs::OcrEngine, input: &ocrs::OcrInput, lines: &[Rects]) -> Result<Vec<TextLine>, String> {
+    use ocrs::TextItem;
+    let texts = engine.recognize_text(input, lines).map_err(|e| e.to_string())?;
+    Ok(texts
+        .into_iter()
+        .flatten()
+        .filter_map(|line| {
+            let text = line.to_string().trim().to_string();
+            if text.is_empty() {
+                return None;
+            }
+            let r = line.bounding_rect();
+            Some(TextLine { text, x: r.left() as f32, y: r.top() as f32, w: r.width() as f32, h: r.height() as f32 })
+        })
+        .collect())
+}
+
+fn prepare(img: &RgbaImage) -> Result<(&'static ocrs::OcrEngine, ocrs::OcrInput), String> {
+    let engine = engine()?;
+    let rgb = xcap::image::DynamicImage::ImageRgba8(img.clone()).into_rgb8();
+    let source = ocrs::ImageSource::from_bytes(rgb.as_raw(), rgb.dimensions()).map_err(|e| e.to_string())?;
+    let input = engine.prepare_input(source).map_err(|e| e.to_string())?;
+    Ok((engine, input))
+}
+
+/// Text lines in an image, each with its bounding box in image pixels.
+pub fn ocr(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
+    let (engine, input) = prepare(img)?;
+    let lines = segments(engine, &input)?;
+    recognise(engine, &input, &lines)
+}
+
+/// Only the first word of each line, read on its own: enough to find the
+/// labels a read starts from ("Name:", "Genetics") in a whole screen. Reading
+/// every line would also read the 48 rows of the gene grid, several times
+/// slower.
+pub fn first_words(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
+    let (engine, input) = prepare(img)?;
+    // The labels are light text on the game's dark panels; the gene grid
+    // and the 3D view are not. Skip words on a light background (the grid's
+    // hundreds of symbol groups) before reading anything.
+    let dark_behind = |w: &rten_imageproc::RotatedRect| {
+        use rten_imageproc::BoundingRect;
+        let r = w.bounding_rect();
+        let (x0, y0) = (r.left().max(0.0) as u32, r.top().max(0.0) as u32);
+        let (x1, y1) = ((r.right() as u32).min(img.width()), (r.bottom() as u32).min(img.height()));
+        let mut lum: Vec<u32> = Vec::new();
+        for y in (y0..y1).step_by(2) {
+            for x in (x0..x1).step_by(2) {
+                let p = img.get_pixel(x, y);
+                lum.push((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3);
+            }
+        }
+        lum.sort_unstable();
+        // Bold text can fill most of a tight word box, so judge the
+        // background by the darker pixels: the 20th percentile. On the grid
+        // even those are beige (~130); on a panel they are near black.
+        lum.get(lum.len() / 5).is_some_and(|&m| m < 90)
+    };
+    let firsts: Vec<Rects> = segments(engine, &input)?
+        .into_iter()
+        .filter_map(|l| l.into_iter().next())
+        .filter(dark_behind)
+        .map(|w| vec![w])
+        .collect();
+    recognise(engine, &input, &firsts)
 }
 
 /// A grid cell where a symbol blob was found, before its letter is read.
@@ -458,7 +534,7 @@ fn nearest(centres: &[f32], v: f32) -> usize {
 /// bright blobs (white, or red when mutated); rows and positions come from
 /// where the blobs line up, so no fixed layout or UI scale is assumed.
 fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
-    let title = full.iter().find(|l| l.text.to_lowercase().starts_with("genetics for"))?;
+    let title = full.iter().find(|l| l.text.to_lowercase().starts_with("genetics"))?;
     let unit = title.h.max(8.0);
     // At native size OCR splits the title and misreads the colon; re-read
     // the title bar at twice the size, then drop the "Genetics for" prefix.

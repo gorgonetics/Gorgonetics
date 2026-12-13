@@ -1,3 +1,4 @@
+import { HORSE_BREEDS } from '#lib/types/index.js';
 /**
  * Turn OCR lines from the game's stable panel into fields (design
  * `appearance-study-v1.md` §1c). The panel is a column of labels ("Name:",
@@ -119,9 +120,26 @@ function asLabel(line: PanelLine): { label: string; rest: string } | null {
 }
 
 function parseAttribute(text: string): PanelAttribute | null {
-  const m = text.replace(/\s/g, '').match(/^(\d{1,3})(\+?)$/);
+  // OCR can double the plus ("100++").
+  const m = text.replace(/\s/g, '').match(/^(\d{1,3})(\+*)$/);
   if (!m) return null;
-  return { value: Number(m[1]), capped: m[2] === '+' };
+  return { value: Number(m[1]), capped: m[2].length > 0 };
+}
+
+const BREED_CODES = Object.values(HORSE_BREEDS);
+/** Letters OCR confuses in this font: capital I, small l, digit 1. */
+const fold = (s: string) => s.replace(/[Il1|]/g, 'l');
+
+/**
+ * Structured horse names start with the breed code ("Bl M 14 ..."). OCR
+ * reads "Bl" as "BI" (and "Il" as "II"); put back the one breed code that
+ * folds to the same letters, so the name matches what the game holds.
+ */
+export function fixBreedPrefix(name: string): string {
+  const m = name.match(/^(\S{2})(\s.*)$/);
+  if (!m || BREED_CODES.includes(m[1])) return name;
+  const hits = BREED_CODES.filter((c) => fold(c) === fold(m[1]));
+  return hits.length === 1 ? hits[0] + m[2] : name;
 }
 
 export function parseStablePanel(lines: readonly PanelLine[]): StablePanelFields {
@@ -153,11 +171,15 @@ export function parseStablePanel(lines: readonly PanelLine[]): StablePanelFields
     if (parsed) attributes[key] = parsed;
   }
   const field = (k: string) => raw.get(k) ?? null;
+  const named = (k: string) => {
+    const v = field(k);
+    return v === null ? null : fixBreedPrefix(v);
+  };
   return {
-    name: field('name'),
+    name: named('name'),
     breed: field('breed'),
-    father: field('father'),
-    mother: field('mother'),
+    father: named('father'),
+    mother: named('mother'),
     breeder: field('breeder'),
     husbandry: field('husbandry'),
     attributes,

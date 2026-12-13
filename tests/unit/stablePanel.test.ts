@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchPetName, type PanelLine, parseStablePanel } from '#lib/utils/stablePanel.js';
+import { fixBreedPrefix, matchPetName, type PanelLine, parseStablePanel } from '#lib/utils/stablePanel.js';
 
 /** OCR output of real captures (2× panel crops), as `x, y, h, text`. */
 function lines(rows: [number, number, number, string][]): PanelLine[] {
@@ -133,5 +133,14 @@ describe('matchPetName', () => {
   it('refuses unknown or ambiguous names', () => {
     expect(matchPetName('Sardinilla', pets)).toBeNull();
     expect(matchPetName('Roach', [...pets, { name: 'Ro ach' }])).toBeNull();
+  });
+});
+
+describe('fixBreedPrefix', () => {
+  it('restores a breed code OCR read with I for l', () => {
+    expect(fixBreedPrefix('BI M 14 13 25 45 44 0 23')).toBe('Bl M 14 13 25 45 44 0 23');
+    expect(fixBreedPrefix('II F 78 65 65 94 53 17 32')).toBe('Il F 78 65 65 94 53 17 32');
+    expect(fixBreedPrefix('Kb F 36 87')).toBe('Kb F 36 87');
+    expect(fixBreedPrefix('Roach')).toBe('Roach');
   });
 });

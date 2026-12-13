@@ -192,9 +192,9 @@ let freeSlotsOpen = $state(false);
 // Stabled animals that need the player in the game: a look to record (desktop
 // only, it reads the game log) or attributes to enter. See InGameTodoDialog.
 let inGameOpen = $state(false);
-// Read stable: OCR of the game's stable panel, Windows desktop only.
+// Read stable: OCR of the game's stable panel, desktop app only.
 let readStableOpen = $state(false);
-const canReadStable = isTauri() && typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent);
+const canReadStable = isTauri();
 const inGamePending = $derived(
   (isTauri() ? needsAppearance($pets, $observed).length : 0) + needsAttributes($pets).length,
 );

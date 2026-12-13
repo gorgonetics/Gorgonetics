@@ -6,7 +6,8 @@
  * report where they differ), and keep its parents' names. With the Genetics
  * window open too (or alone), note which genes the game draws as mutated.
  *
- * Windows only: the panel is read with Windows' built-in OCR.
+ * Desktop app only: the screen is read in Rust (ocrs OCR, pixel shapes for
+ * the gene grid), on every desktop platform.
  */
 
 import { appState } from '#lib/stores/pets.js';
@@ -25,6 +26,7 @@ import {
 } from '#lib/utils/genomeFromScreen.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import {
+  fixBreedPrefix,
   matchPetName,
   type PanelAttribute,
   type PanelLine,
@@ -188,6 +190,7 @@ async function applyGenetics(
   owned: readonly Pet[],
   stabled: readonly Pet[],
 ): Promise<GeneticsOutcome> {
+  g = { ...g, name: fixBreedPrefix(g.name) };
   const pet = matchPetName(g.name, stabled) ?? matchPetName(g.name, owned);
   if (!pet) {
     // Too few rows to tell the species: only horses have more than 10.
