@@ -161,6 +161,14 @@ async function gatherBackupContents(
         'SELECT p.content_hash, pt.tag FROM pet_tags pt JOIN pets p ON pt.pet_id = p.id ORDER BY p.content_hash, pt.tag',
       );
       textEntries.push({ archive_path: 'pet_tags.json', contents: JSON.stringify(tagRows) });
+
+      // What the game showed about each pet (looks, mutated genes, stable
+      // panel), keyed by content_hash like the pets themselves.
+      for (const t of PET_SIDE_TABLES) {
+        const rows = await db.select<Record<string, unknown>[]>(`SELECT * FROM ${t.table}`);
+        const picked = rows.map((r) => Object.fromEntries(t.columns.map((c) => [c, r[c] ?? null])));
+        textEntries.push({ archive_path: `${t.table}.json`, contents: JSON.stringify(picked) });
+      }
     }
   }
 
@@ -382,6 +390,54 @@ async function restoredLoci(
   return encodeLoci(entries);
 }
 
+/**
+ * Tables of what the game showed about a pet, keyed by content_hash, so they
+ * restore onto the same genome whatever its new row id. Rows for a genome
+ * the database does not hold are kept too: they attach when it is imported.
+ */
+const PET_SIDE_TABLES: ReadonlyArray<{ table: string; columns: readonly string[] }> = [
+  {
+    table: 'appearance_observations',
+    columns: [
+      'content_hash',
+      'species',
+      'breed_code',
+      'params',
+      'descriptor_key',
+      'viewed_at',
+      'status',
+      'source',
+      'gap_ms',
+      'created_at',
+    ],
+  },
+  { table: 'gene_mutations', columns: ['content_hash', 'genes', 'read_at'] },
+  {
+    table: 'stable_panel_reads',
+    columns: ['content_hash', 'panel_name', 'father', 'mother', 'breeder', 'husbandry', 'attributes', 'read_at'],
+  },
+];
+
+/**
+ * Restore PET_SIDE_TABLES. A table missing from the archive (an older backup)
+ * is left as it is, even on replace. Merge keeps what is already stored.
+ */
+async function importPetSideTables(zip: JSZip, options: ImportOptions): Promise<void> {
+  const statements: TxStatement[] = [];
+  for (const t of PET_SIDE_TABLES) {
+    const file = zip.file(`${t.table}.json`);
+    if (!file) continue;
+    const parsed = JSON.parse(await file.async('string')) as unknown;
+    if (!Array.isArray(parsed)) continue;
+    const rows = parsed.filter(
+      (r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof r.content_hash === 'string',
+    );
+    if (options.mode === 'replace') statements.push({ sql: `DELETE FROM ${t.table}` });
+    statements.push(...buildBatchInserts(t.table, t.columns, rows, 'ignore'));
+  }
+  if (statements.length > 0) await getDb().transaction(statements);
+}
+
 /** Shared gene/pet import logic used by both v1 and v2 paths. */
 async function importGenesAndPets(
   genes: Record<string, unknown>[] | null,
@@ -582,6 +638,7 @@ async function importFromZip(zip: JSZip, options: ImportOptions): Promise<Import
       tagStatements.push(...buildBatchInserts('pet_tags', ['pet_id', 'tag'], tagInserts, 'ignore'));
     }
     if (tagStatements.length > 0) await db.transaction(tagStatements);
+    await importPetSideTables(zip, options);
   }
 
   let imagesImported = 0;

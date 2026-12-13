@@ -572,6 +572,70 @@ describe('Backup Service', () => {
 
   // --- importDatabase: combined ---
 
+  describe('pet side tables (looks, mutations, stable panel)', () => {
+    const opts = (mode: ImportMode) => ({ mode, includeGenes: false, includePets: true, includeImages: false });
+    async function seed(): Promise<void> {
+      await importDatabase(await buildZip({ pets: [samplePet] }), opts('replace'));
+      const db = getDb();
+      // The test adapter reads values from parameters only.
+      await db.execute(
+        `INSERT INTO appearance_observations (content_hash, species, breed_code, params, descriptor_key, viewed_at, status, source, gap_ms, created_at)
+         VALUES ($h, $sp, $b, $p, $k, $v, $st, $src, $g, $c)`,
+        {
+          h: 'hash_abc',
+          sp: 'beewasp',
+          b: '',
+          p: '{"bodycolorh":63}',
+          k: 'k1',
+          v: '2026-12-13T10:00:00Z',
+          st: 'confirmed',
+          src: 'manual',
+          g: null,
+          c: '2026-12-13T10:00:01Z',
+        },
+      );
+      await db.execute('INSERT INTO gene_mutations (content_hash, genes, read_at) VALUES ($h, $g, $r)', {
+        h: 'hash_abc',
+        g: '["31H1"]',
+        r: '2026-12-13',
+      });
+      await db.execute(
+        'INSERT INTO stable_panel_reads (content_hash, panel_name, father, mother, read_at) VALUES ($h, $n, $f, $m, $r)',
+        { h: 'hash_abc', n: 'TestBee', f: 'Dad', m: 'Mum', r: '2026-12-13' },
+      );
+    }
+    const counts = async () => {
+      const db = getDb();
+      const n = async (t: string) => (await db.select<{ n: number }[]>(`SELECT COUNT(*) AS n FROM ${t}`))[0].n;
+      return [await n('appearance_observations'), await n('gene_mutations'), await n('stable_panel_reads')];
+    };
+
+    it('round-trips through an export and a replace restore', async () => {
+      await seed();
+      const bytes = await exportToBytes();
+      await getDb().execute('DELETE FROM appearance_observations');
+      await getDb().execute('DELETE FROM gene_mutations');
+      await getDb().execute('DELETE FROM stable_panel_reads');
+      await importDatabase(bytes, opts('replace'));
+      expect(await counts()).toEqual([1, 1, 1]);
+      const m = await getDb().select<{ genes: string }[]>('SELECT genes FROM gene_mutations');
+      expect(m[0].genes).toBe('["31H1"]');
+    });
+
+    it('merge does not duplicate rows already stored', async () => {
+      await seed();
+      const bytes = await exportToBytes();
+      await importDatabase(bytes, opts('merge'));
+      expect(await counts()).toEqual([1, 1, 1]);
+    });
+
+    it('an older backup without the tables leaves them alone', async () => {
+      await seed();
+      await importDatabase(await buildZip({ pets: [samplePet] }), opts('replace'));
+      expect(await counts()).toEqual([1, 1, 1]);
+    });
+  });
+
   describe('importDatabase — combined', () => {
     it('imports both genes and pets together', async () => {
       const zipData = await buildZip({ genes: [sampleGene], pets: [samplePet] });
