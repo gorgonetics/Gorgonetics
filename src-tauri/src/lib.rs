@@ -1,3 +1,5 @@
+pub mod stable_capture;
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -407,6 +409,73 @@ struct LogChunk {
     reset: bool,
 }
 
+#[derive(serde::Serialize)]
+struct GameCapture {
+    /// File name under `images/{pet_id}/` in the app data folder.
+    filename: String,
+    /// The captured window's title, so the UI can say what it grabbed.
+    window: String,
+}
+
+/// Screenshot the game window into a pet's image folder (appearance study,
+/// design §1c): the player has the animal on screen and records its look,
+/// so the picture is taken in the same click. The window is found by title;
+/// an exact "Project Gorgon" wins over titles that merely contain it (a
+/// browser tab on the wiki, say). A minimised window cannot be captured.
+#[tauri::command]
+async fn capture_game_window(app: tauri::AppHandle, pet_id: i64) -> Result<GameCapture, String> {
+    if pet_id <= 0 {
+        return Err("invalid pet id".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("images")
+        .join(pet_id.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (image, window) = stable_capture::capture_game()?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let filename = format!("screenshot-{millis}.png");
+        image
+            .save(dir.join(&filename))
+            .map_err(|e| format!("could not save the screenshot: {e}"))?;
+        Ok(GameCapture { filename, window })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Capture the game and read the stable panel: the text lines and a cropped
+/// portrait, kept in the cache's captures folder until attached to a pet.
+#[tauri::command]
+async fn read_stable_panel(app: tauri::AppHandle) -> Result<stable_capture::StablePanel, String> {
+    let captures = stable_capture::captures_dir(app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    tauri::async_runtime::spawn_blocking(move || stable_capture::read_stable_panel(&captures))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Move a capture from `read_stable_panel` into a pet's image folder.
+#[tauri::command]
+fn attach_capture(app: tauri::AppHandle, pet_id: i64, name: String) -> Result<stable_capture::Attached, String> {
+    if pet_id <= 0 {
+        return Err("invalid pet id".into());
+    }
+    let captures = stable_capture::captures_dir(app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    let images = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("images")
+        .join(pet_id.to_string());
+    stable_capture::attach(&captures, &images, &name)
+}
+
 /// Read a text file from a byte offset to its end. The dev Player.log watcher
 /// polls this to tail the game's log without re-reading the whole file.
 #[tauri::command]
@@ -469,6 +538,9 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             db_execute_transaction,
+            capture_game_window,
+            read_stable_panel,
+            attach_capture,
             write_zip,
             backup_before_update,
             get_update_backup,
@@ -489,6 +561,9 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_process::init())?;
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             #[cfg(desktop)]
             cleanup_backup_on_launch(app.handle());
             Ok(())

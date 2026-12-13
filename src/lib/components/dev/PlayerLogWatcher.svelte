@@ -27,7 +27,8 @@ interface Tail {
   text: string;
 }
 
-let open = $state(true);
+// Hidden until Ctrl+Shift+L: even a small tab covered the controls under it.
+let open = $state(false);
 let running = $state(false);
 let status = $state('idle');
 let gameDir = '';
@@ -133,7 +134,12 @@ function recompute() {
   pairs = pairSaves(descriptors, saves, { genomeBreeds }).reverse();
 }
 
+/** A poll still running: the interval skips rather than read the same offset twice. */
+let polling = false;
+
 async function poll() {
+  if (polling) return;
+  polling = true;
   try {
     const { join } = await import('@tauri-apps/api/path');
     const name = chatFileName();
@@ -155,6 +161,8 @@ async function poll() {
     status = `watching · ${new Date().toLocaleTimeString()}`;
   } catch (err) {
     status = `error: ${err}`;
+  } finally {
+    polling = false;
   }
 }
 
@@ -191,11 +199,21 @@ function breedName(code: string): string {
 
 onMount(start);
 onDestroy(stop);
+
+function onKey(e: KeyboardEvent) {
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') {
+    e.preventDefault();
+    open = !open;
+  }
+}
 </script>
 
-<div class="plw" class:collapsed={!open} data-testid="player-log-watcher">
+<svelte:window onkeydown={onKey} />
+
+{#if open}
+<div class="plw" data-testid="player-log-watcher">
   <div class="plw-head">
-    <button class="plw-title" onclick={() => (open = !open)}>Appearance log watcher {open ? '▾' : '▸'}</button>
+    <button class="plw-title" onclick={() => (open = !open)}>Appearance log watcher ✕ (Ctrl+Shift+L)</button>
     <span class="plw-status">{status}</span>
   </div>
   {#if open}
@@ -264,6 +282,7 @@ onDestroy(stop);
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
   .plw {
@@ -281,9 +300,6 @@ onDestroy(stop);
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
     z-index: 9999;
     font-size: 12px;
-  }
-  .plw.collapsed {
-    width: auto;
   }
   .plw-head {
     display: flex;

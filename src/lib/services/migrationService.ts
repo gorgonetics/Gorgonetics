@@ -590,6 +590,86 @@ const MIGRATIONS: Migration[] = [
       ]);
     },
   },
+  {
+    version: 25,
+    description: 'Store appearance observations paired to genomes (appearance study §1a, §1c)',
+    up: async () => {
+      // One row per look the game logged for an animal whose genome is known.
+      // Keyed by the genome's content hash, like `imported_files`, not by pet
+      // id: an observation stays study data when the pet is released or
+      // deleted, and survives a backup restore that renumbers pets.
+      // `status` is 'inferred' (paired by save time) or 'confirmed' (the
+      // player said the animal was on screen). The same look seen again is
+      // one more row: that is the determinism check.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS appearance_observations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content_hash TEXT NOT NULL,
+            species TEXT NOT NULL,
+            breed_code TEXT NOT NULL DEFAULT '',
+            params TEXT NOT NULL,
+            descriptor_key TEXT NOT NULL,
+            viewed_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            source TEXT NOT NULL,
+            gap_ms INTEGER,
+            created_at TEXT NOT NULL,
+            UNIQUE (content_hash, descriptor_key, viewed_at)
+          )`,
+        },
+        {
+          sql: 'CREATE INDEX IF NOT EXISTS idx_appearance_observations_hash ON appearance_observations (content_hash)',
+        },
+        { sql: 'PRAGMA user_version = 25' },
+      ]);
+    },
+  },
+  {
+    version: 26,
+    description: 'Store what the stable panel showed for each genome (parents, breeder, attributes)',
+    up: async () => {
+      // The latest stable-panel read per genome (design §1c): parent names
+      // for a family tree, and the attributes as the game printed them
+      // (JSON of { value, capped }). Keyed by content hash like
+      // appearance_observations; one row per hash, replaced on each read.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS stable_panel_reads (
+            content_hash TEXT PRIMARY KEY,
+            panel_name TEXT NOT NULL,
+            father TEXT NOT NULL DEFAULT '',
+            mother TEXT NOT NULL DEFAULT '',
+            breeder TEXT NOT NULL DEFAULT '',
+            husbandry TEXT NOT NULL DEFAULT '',
+            attributes TEXT NOT NULL DEFAULT '{}',
+            read_at TEXT NOT NULL
+          )`,
+        },
+        { sql: 'PRAGMA user_version = 26' },
+      ]);
+    },
+  },
+  {
+    version: 27,
+    description: 'Store which genes the game draws as mutated for each genome',
+    up: async () => {
+      // Mutations show only in the game's Genetics window (red symbols); the
+      // saved gene file does not mark them. `genes` is a JSON array of gene
+      // ids (e.g. ["24G1","35B4"]); an empty array records a read that found
+      // none. One row per hash, replaced on each read.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS gene_mutations (
+            content_hash TEXT PRIMARY KEY,
+            genes TEXT NOT NULL DEFAULT '[]',
+            read_at TEXT NOT NULL
+          )`,
+        },
+        { sql: 'PRAGMA user_version = 27' },
+      ]);
+    },
+  },
 ];
 
 /** Derived from the last migration — no manual bookkeeping needed. */

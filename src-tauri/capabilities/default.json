@@ -11,6 +11,8 @@
     "sql:allow-execute",
     "dialog:default",
     "fs:default",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
     {
       "identifier": "fs:allow-read-text-file",
       "allow": [
@@ -40,6 +42,14 @@
       "allow": [
         { "path": "$APPDATA/**/*" },
         { "path": "$RESOURCE/**/*" },
+        { "path": "$HOME/Library/Application Support/unity.Elder Game.Project Gorgon/**" },
+        { "path": "$HOME/AppData/LocalLow/Elder Game/Project Gorgon/**" },
+        { "path": "$HOME/.config/unity3d/Elder Game/Project Gorgon/**" }
+      ]
+    },
+    {
+      "identifier": "fs:allow-stat",
+      "allow": [
         { "path": "$HOME/Library/Application Support/unity.Elder Game.Project Gorgon/**" },
         { "path": "$HOME/AppData/LocalLow/Elder Game/Project Gorgon/**" },
         { "path": "$HOME/.config/unity3d/Elder Game/Project Gorgon/**" }

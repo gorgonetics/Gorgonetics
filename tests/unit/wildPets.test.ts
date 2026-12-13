@@ -185,7 +185,7 @@ describe('migration 24', () => {
   it('adds captured_at to a database that already ran migration 23', async () => {
     await runMigrations(23);
     const { pet_id } = await petService.uploadPet(WILD);
-    await runMigrations();
+    await runMigrations(24);
     expect(await getSchemaVersion()).toBe(24);
     expect((await petService.getPet(pet_id!))?.captured_at).toBe('');
   });

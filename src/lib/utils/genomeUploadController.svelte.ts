@@ -14,6 +14,7 @@ import { get } from 'svelte/store';
 import { autoShareImportedPets, summarizeAutoShare } from '#lib/services/autoShare.js';
 import { pickGenomeFiles, readFileContent } from '#lib/services/fileService.js';
 import { autoScanGameFolder } from '#lib/services/gameImport.js';
+import { captureAfterImport } from '#lib/stores/appearance.js';
 import { refreshPendingImportCount } from '#lib/stores/gameImport.js';
 import { appState, error, notice } from '#lib/stores/pets.js';
 import { errorMessage } from '#lib/utils/error.js';
@@ -139,6 +140,8 @@ export function createGenomeUploadController() {
         error.set(result.message ?? 'Auto-import failed.');
         return;
       }
+
+      void captureAfterImport();
 
       // autoScanGameFolder refreshes the pets store itself on a DB change (#253),
       // and auto-shares the fresh inserts itself when the opt-in is on (#363).

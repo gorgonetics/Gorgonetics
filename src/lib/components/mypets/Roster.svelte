@@ -367,6 +367,9 @@ function open(pet: Pet, view?: string): void {
                   {#if pet.wild}
                     <span class="wild-mark" data-testid="roster-wild" title="Analysed before capture: not in your stable, and not counted in any baseline">Wild</span>
                   {/if}
+                  {#if pet.stabled && !pet.wild && !pet.attributes_measured}
+                    <span class="wild-mark" data-testid="roster-needs-attributes" title="No attribute values: not parsed from the name and not entered by hand">needs attributes</span>
+                  {/if}
                 {:else if col.id === 'genetic_quality'}
                   {#if wasScored(pet) && qualityShare(pet) > 0}
                     <button

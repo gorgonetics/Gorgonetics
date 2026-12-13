@@ -182,10 +182,11 @@ optional there. Run the same checks on bees (§1b) once their reader exists.
 
 ## 4. Phases after feasibility
 
-1. **Capture** — read `Player.log` (and the chat log, if present) next to
-   the gene-file import; pair by time (§1a); store in a new `appearance`
-   table (new migration) with the pairing marked inferred or confirmed. Show
-   unpaired descriptors in a picker for manual pairing.
+1. **Capture** — built on `feat/appearance-capture`: migration v25 adds
+   `appearance_observations` (keyed by genome content hash); each import pairs
+   fresh saves by time (§1a, inferred); the "To do in game" dialog pairs
+   stabled animals on screen (§1c, confirmed). Windows only for now.
+1b. **Community sharing** — see §4a. Needed before the solver has enough data.
 2. **Solver** — generalise `attributeStudy.ts` slots from a declared
    `(gene, attribute, sign)` to `(gene, parameter)` with sign unknown, limited
    by the category prior. The difference method carries over unchanged if
@@ -193,11 +194,63 @@ optional there. Run the same checks on bees (§1b) once their reader exists.
 3. **Use** — show a horse's appearance profile; in the breeding assistant,
    predict offspring traits ("chance of horn").
 
+## 4a. Sharing observations with the community
+
+One player pairs maybe 30–40 animals; the solver needs hundreds (§5). The
+community catalogue already shares genomes by content hash, and observations
+are keyed by the same hash, so they travel on the shared-pet doc itself, not
+in a collection of their own (which would need a second query per page and a
+join on every read).
+
+- **Field.** A new optional `appearance` on `/pets` docs carrying the look
+  and its status (inferred / confirmed). Its encoding is undecided (see Open):
+  either the canonical descriptor string (`breed=Kb;coatcolorh=64;…`, the same
+  string stored locally as `descriptor_key`) or a map of numbers.
+- **Writes.** No new write shape. A pet shared after its look is recorded
+  carries `appearance` in its first-share doc. A look recorded for a pet
+  already shared goes out as a correction doc (the existing append-only
+  path: auto-ID, `contentHash`, identity fields equal to the first share),
+  repeating the latest metadata plus `appearance`. Rules change only by
+  adding `appearance` to the `hasOnly` list and validating it when present.
+  Emulator tests for both shapes.
+- **Reads.** Unchanged: a hash resolves to its latest entry by `uploadedAt`,
+  so the look arrives with the metadata, no join. The study corpus refresh
+  (`study_corpus`) stores it next to the cached genome.
+- **One look per hash.** Latest-wins keeps one look per genome, which is
+  enough if Phase 0 check 2 (determinism) holds. A confirmed look should not
+  be replaced by an inferred one: the uploader skips sending an inferred look
+  for a hash whose latest entry already has a confirmed one. A later
+  correction that omits `appearance` (say, fixed attributes from an older app
+  version) would hide it; the reader therefore takes the latest entry that
+  has an `appearance`, not just the latest entry.
+- **Upload.** With share and auto-share; when a look is stored for a pet
+  already shared, send a correction then; a one-off backfill for pets shared
+  before.
+- **Privacy.** No view time at all: the field holds only the look and its
+  status. No character name beyond what the shared pet already carries.
+- **Open: encoding of `appearance`** (undecided, 2026-12-12).
+  - *Descriptor string*: compact; rules check length (`size() <= 4096`) and a
+    `name=number;…` pattern; the app parses it back. Not readable or
+    queryable per component in Firestore (the solver reads whole looks anyway).
+  - *Map of numbers*: readable in the console and queryable per component.
+    Rules have no loops, so checking every value means one written-out check
+    per key (~80 for horses, a different set for bees), or checking only that
+    it is a bounded map and validating values in the reader.
+  - The 1000-expressions-per-request limit is not a reason to prefer either.
+    Commit 0d0c5f2 blamed it for denied corrections, but a rough count of the
+    `/pets` create rule then (30 unrolled tag checks, evaluated twice) comes
+    to well under 1000, so that diagnosis is doubtful. An emulator test with
+    a full horse map would settle it before choosing.
+- **Open.** Whether to upload inferred looks at all; whether a correction
+  should carry forward the previous `appearance` automatically (simplest for
+  readers) or rely on the "latest with appearance" read rule.
+
 ## 5. Risks
 
 - **Corpus size.** The attribute solver needed hundreds of horses for good
   coverage. One player pairs maybe 30–40. A full per-gene solve likely needs
-  descriptors shared through the community catalogue — a sharing-schema change.
+  descriptors shared through the community catalogue — a sharing-schema change
+  (§4a).
 - **Non-additive parameters.** Hue values, codes and `rand_*` fields may come
   from selection, not sums. Those need a categorical model, not the integer one.
 - **Pairing errors** poison the corpus as mis-recorded attributes did; the

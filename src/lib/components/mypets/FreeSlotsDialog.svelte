@@ -30,6 +30,7 @@
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import { type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
+import { mutations } from '#lib/stores/appearance.js';
 import { settings } from '#lib/stores/settings.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
@@ -339,6 +340,18 @@ async function release() {
                 {:else}
                   <span class="tag free" title="Every beneficial allele it carries is held by an animal you keep">free</span>
                 {/if}
+                {#if ($mutations.get(r.pet.content_hash)?.genes.length ?? 0) > 0}
+                  {@const genes = $mutations.get(r.pet.content_hash)?.genes ?? []}
+                  <!-- The plan only sees alleles; it cannot know a mutated gene
+                       may be one no breeding reproduces. -->
+                  <span
+                    class="tag mutated"
+                    data-testid="free-slots-mutated-tag"
+                    title={`The game shows mutated genes on this animal: ${genes.join(', ')}. Some alleles only arise by mutation, so check before releasing it.`}
+                  >
+                    mutated {genes.join(', ')}
+                  </span>
+                {/if}
                 {#if hiddenOf(r.pet) > 0}
                   <span
                     class="tag hidden"
@@ -454,6 +467,7 @@ async function release() {
   .free-slots-dialog { max-width: 540px; }
   .hidden-warning { font-size: 12px; line-height: 1.45; margin-bottom: var(--space-md); }
   .tag.hidden { color: var(--warning-text); background: var(--warning-bg); font-weight: 600; }
+  .tag.mutated { color: var(--error-text); background: var(--error-bg); font-weight: 600; }
   .hidden-ack {
     display: flex; gap: var(--space-xs); align-items: flex-start;
     padding: var(--space-sm) var(--space-2xl); font-size: 12px; color: var(--text-secondary);
