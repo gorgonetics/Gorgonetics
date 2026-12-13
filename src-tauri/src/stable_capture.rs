@@ -27,6 +27,20 @@ pub struct StablePanel {
     /// File name under the captures folder of the cropped portrait, if the
     /// black preview box was found.
     pub portrait: Option<String>,
+    /// The Genetics window, when it is open beside the panel.
+    pub genetics: Option<GeneticsRead>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct GeneticsRead {
+    /// The name in the window title ("Genetics for: <name>").
+    pub name: String,
+    /// Genes drawn in red, as `35B4`: row, column letter, position.
+    pub mutated: Vec<String>,
+    /// Grid rows and symbols found, to judge a partial read.
+    pub rows: usize,
+    pub columns: usize,
+    pub symbols: usize,
 }
 
 /// Find the game window, capture it, and read the stable panel.
@@ -37,12 +51,18 @@ pub fn read_stable_panel(captures: &Path) -> Result<StablePanel, String> {
 /// Read the stable panel from a captured frame.
 pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, String> {
     let full = ocr(frame)?;
+    let genetics = read_genetics(frame, &full);
     let label = full
         .iter()
         .find(|l| l.text.trim_end_matches(':').trim().eq_ignore_ascii_case("name") && l.text.contains(':'))
         .or_else(|| full.iter().find(|l| l.text.trim().eq_ignore_ascii_case("name:")))
-        .cloned()
-        .ok_or("No stable panel found. Open an animal in the stable (View Stable) and try again.")?;
+        .cloned();
+    let Some(label) = label else {
+        return match genetics {
+            Some(g) => Ok(StablePanel { lines: Vec::new(), portrait: None, genetics: Some(g) }),
+            None => Err("No stable panel found. Open an animal in the stable (View Stable) and try again.".into()),
+        };
+    };
     let unit = label.h.max(8.0);
 
     // The panel: from just left of the labels to the value column's end, and
@@ -69,7 +89,7 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
         }
         None => None,
     };
-    Ok(StablePanel { lines, portrait })
+    Ok(StablePanel { lines, portrait, genetics })
 }
 
 /// Move a capture into a pet's image folder; returns its new file name.
@@ -118,13 +138,15 @@ pub fn capture_game() -> Result<RgbaImage, String> {
 
 fn is_black(img: &RgbaImage, x: u32, y: u32) -> bool {
     let p = img.get_pixel(x, y);
-    p[0] < 12 && p[1] < 12 && p[2] < 12
+    // The preview box is pure black or near it (13,11,10 seen in another
+    // stable); the darkest panel art around it is about 27,23,22.
+    p[0] < 18 && p[1] < 18 && p[2] < 18
 }
 
 /// The black preview box above the "Name:" label: the longest run of columns,
 /// then the rows, with a fair share of pure black. The animal covers much of
 /// the box, so the share is low (a fifth); panel art around it has none.
-fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32, u32)> {
+pub fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32, u32)> {
     let unit = label.h.max(8.0);
     let top = (label.y - unit * 20.0).max(0.0) as u32;
     let bottom = (label.y - unit * 0.5).max(1.0) as u32;
@@ -192,7 +214,7 @@ fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32, u3
 }
 
 #[cfg(windows)]
-fn ocr(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
+pub fn ocr(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
@@ -231,4 +253,161 @@ fn ocr(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
 #[cfg(not(windows))]
 fn ocr(_img: &RgbaImage) -> Result<Vec<TextLine>, String> {
     Err("Reading the stable panel needs Windows for now.".into())
+}
+
+fn is_bright(p: &xcap::image::Rgba<u8>) -> bool {
+    (p[0] > 200 && p[1] > 200 && p[2] > 200) || is_red(p)
+}
+
+/// Mutated genes are drawn red (≈ rgb 198,102,79 on the beige grid).
+fn is_red(p: &xcap::image::Rgba<u8>) -> bool {
+    p[0] > 150 && p[0] as i32 - p[1] as i32 > 60 && p[0] as i32 - p[2] as i32 > 60
+}
+
+/// Group sorted values into clusters no wider than `gap` apart; returns each
+/// cluster's mean.
+fn clusters(mut values: Vec<f32>, gap: f32) -> Vec<f32> {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut out: Vec<(f32, usize)> = Vec::new();
+    for v in values {
+        match out.last_mut() {
+            Some((sum, n)) if v - *sum / *n as f32 <= gap => {
+                *sum += v;
+                *n += 1;
+            }
+            _ => out.push((v, 1)),
+        }
+    }
+    out.into_iter().map(|(s, n)| s / n as f32).collect()
+}
+
+fn nearest(centres: &[f32], v: f32) -> usize {
+    centres
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - v).abs().partial_cmp(&(b.1 - v).abs()).unwrap())
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+/// Read the Genetics window: its title names the animal, and its grid holds
+/// one symbol per gene, four per column letter. Symbols are found as round
+/// bright blobs (white, or red when mutated); rows and positions come from
+/// where the blobs line up, so no fixed layout or UI scale is assumed.
+fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
+    let title = full.iter().find(|l| l.text.to_lowercase().starts_with("genetics for"))?;
+    let unit = title.h.max(8.0);
+    // At native size OCR splits the title and misreads the colon; re-read
+    // the title bar at twice the size, then drop the "Genetics for" prefix.
+    let (tx, ty) = (title.x.max(0.0) as u32, (title.y - unit * 0.5).max(0.0) as u32);
+    let tw = ((unit * 40.0) as u32).min(frame.width().saturating_sub(tx));
+    let th = ((unit * 2.0) as u32).min(frame.height().saturating_sub(ty));
+    let bar = imageops::crop_imm(frame, tx, ty, tw, th).to_image();
+    let bar = imageops::resize(&bar, tw * 2, th * 2, imageops::FilterType::CatmullRom);
+    let mut text: Vec<TextLine> = ocr(&bar).ok()?;
+    text.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    let joined = text.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+    let lower = joined.to_lowercase();
+    let after = lower.find("for").map(|i| &joined[i + 3..])?;
+    let name = after.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let (x0, y0) = (title.x.max(0.0) as u32, (title.y + unit * 2.0) as u32);
+    let (x1, y1) = (frame.width(), frame.height());
+    if y0 >= y1 || x0 >= x1 {
+        return None;
+    }
+    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let mut seen = vec![false; w * h];
+    // (centre x, centre y, width, height, pixels, red pixels)
+    let mut blobs: Vec<(f32, f32, u32, u32, usize, usize)> = Vec::new();
+    for sy in 0..h {
+        for sx in 0..w {
+            if seen[sy * w + sx] || !is_bright(frame.get_pixel(x0 + sx as u32, y0 + sy as u32)) {
+                continue;
+            }
+            let (mut minx, mut miny, mut maxx, mut maxy) = (sx, sy, sx, sy);
+            let (mut n, mut red) = (0usize, 0usize);
+            let mut stack = vec![(sx, sy)];
+            seen[sy * w + sx] = true;
+            while let Some((cx, cy)) = stack.pop() {
+                let p = frame.get_pixel(x0 + cx as u32, y0 + cy as u32);
+                n += 1;
+                if is_red(p) {
+                    red += 1;
+                }
+                minx = minx.min(cx);
+                maxx = maxx.max(cx);
+                miny = miny.min(cy);
+                maxy = maxy.max(cy);
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    let (nx, ny) = (cx as i32 + dx, cy as i32 + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= w || ny as usize >= h {
+                        continue;
+                    }
+                    let (nx, ny) = (nx as usize, ny as usize);
+                    if !seen[ny * w + nx] && is_bright(frame.get_pixel(x0 + nx as u32, y0 + ny as u32)) {
+                        seen[ny * w + nx] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+            let (bw, bh) = ((maxx - minx + 1) as u32, (maxy - miny + 1) as u32);
+            blobs.push((
+                x0 as f32 + (minx + maxx) as f32 / 2.0,
+                y0 as f32 + (miny + maxy) as f32 / 2.0,
+                bw,
+                bh,
+                n,
+                red,
+            ));
+        }
+    }
+    // Symbols: square blobs of the common symbol size. Text (row labels,
+    // letters) is narrower or taller; a ringed symbol's centre dot is small.
+    let square: Vec<_> = blobs
+        .iter()
+        .filter(|b| b.2 >= 6 && b.3 >= 6 && (b.2 as f32 / b.3 as f32 - 1.0).abs() < 0.2)
+        .collect();
+    let mut sizes: Vec<u32> = square.iter().map(|b| b.2.max(b.3)).collect();
+    sizes.sort();
+    let size = *sizes.get(sizes.len() / 2)? as f32;
+    let symbols: Vec<_> = square
+        .into_iter()
+        .filter(|b| (b.2.max(b.3) as f32 - size).abs() <= size * 0.25)
+        .collect();
+    if symbols.len() < 8 {
+        return None;
+    }
+    let rows = clusters(symbols.iter().map(|b| b.1).collect(), size * 0.5);
+    let positions = clusters(symbols.iter().map(|b| b.0).collect(), size * 0.5);
+    // Positions sit on a regular grid: four symbols `step` apart, then a wider
+    // gap to the next letter. A position no row happens to show (hidden by
+    // an overlay, say) must not shift the letters after it, so the index
+    // comes from that grid, not from counting the positions found.
+    let diffs: Vec<f32> = positions.windows(2).map(|w| w[1] - w[0]).collect();
+    let mut small: Vec<f32> = diffs.iter().copied().filter(|d| *d < size * 2.0).collect();
+    small.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let step = *small.get(small.len() / 2)?;
+    let mut wide: Vec<f32> = diffs.iter().copied().filter(|d| *d > step * 1.4 && *d < step * 2.6).collect();
+    wide.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let group = step * 3.0 + *wide.get(wide.len() / 2)?;
+    let origin = positions[0];
+    let index = |x: f32| -> usize {
+        let rel = x - origin;
+        let g = ((rel + step * 0.5) / group).floor().max(0.0);
+        let within = ((rel - g * group) / step).round().clamp(0.0, 3.0);
+        (g * 4.0 + within) as usize
+    };
+    let mut mutated = Vec::new();
+    for b in symbols.iter().filter(|b| b.5 * 3 >= b.4) {
+        let row = nearest(&rows, b.1) + 1;
+        let pos = index(b.0);
+        let letter = (b'A' + (pos / 4) as u8) as char;
+        mutated.push(format!("{row:02}{letter}{}", pos % 4 + 1));
+    }
+    mutated.sort();
+    let columns = positions.iter().map(|&x| index(x)).max().map_or(0, |m| m + 1);
+    Some(GeneticsRead { name, mutated, rows: rows.len(), columns, symbols: symbols.len() })
 }

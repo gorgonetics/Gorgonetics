@@ -5,6 +5,7 @@
 
 import { type Writable, writable } from 'svelte/store';
 import { captureFromSaves, observedHashes } from '#lib/services/appearanceService.js';
+import type { MutationRecord } from '#lib/services/stableReadService.js';
 
 export const observed: Writable<Set<string>> = writable(new Set());
 
@@ -51,5 +52,20 @@ export async function screenshotPet(petId: number): Promise<{ ok: boolean; text:
     return { ok: true, text: 'Screenshot added to the gallery.' };
   } catch (err) {
     return { ok: false, text: `Screenshot failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Genes the game draws as mutated, per content hash, from Read stable with
+ * the Genetics window open. A hash missing here was never read.
+ */
+export const mutations: Writable<Map<string, MutationRecord>> = writable(new Map());
+
+export async function refreshMutations(): Promise<void> {
+  try {
+    const { loadMutations } = await import('#lib/services/stableReadService.js');
+    mutations.set(await loadMutations());
+  } catch (err) {
+    console.warn('mutations: could not read', err);
   }
 }

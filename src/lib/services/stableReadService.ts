@@ -3,7 +3,8 @@
  * the game's stable, capture the panel and do in one step what used to take
  * several. Identify the pet by the name shown, record its look from
  * Player.log, save its portrait, fill its attributes when it has none (or
- * report where they differ), and keep its parents' names.
+ * report where they differ), and keep its parents' names. With the Genetics
+ * window open too (or alone), note which genes the game draws as mutated.
  *
  * Windows only: the panel is read with Windows' built-in OCR.
  */
@@ -43,6 +44,30 @@ export interface StableRead {
   attributes: AttributeOutcome;
   father: Pet | null;
   mother: Pet | null;
+  /** The Genetics window, when it was on screen. */
+  genetics: GeneticsOutcome | null;
+}
+
+export type GeneticsOutcome =
+  | { kind: 'stored'; pet: Pet; mutated: string[] }
+  | { kind: 'unmatched'; name: string }
+  | { kind: 'partial'; pet: Pet; rows: number; expected: number };
+
+interface GeneticsCapture {
+  name: string;
+  mutated: string[];
+  rows: number;
+  columns: number;
+  symbols: number;
+}
+
+/** Chromosome rows the Genetics window shows per species (as the gene files). */
+const GENETICS_ROWS: Record<string, number> = { horse: 48, beewasp: 10 };
+
+export interface MutationRecord {
+  content_hash: string;
+  genes: string[];
+  read_at: string;
 }
 
 export type StableReadResult = { ok: true; read: StableRead } | { ok: false; reason: string };
@@ -50,6 +75,7 @@ export type StableReadResult = { ok: true; read: StableRead } | { ok: false; rea
 interface PanelCapture {
   lines: PanelLine[];
   portrait: string | null;
+  genetics: GeneticsCapture | null;
 }
 
 /** Stored panel row, for the family tree. */
@@ -102,6 +128,40 @@ async function storePanel(hash: string, f: StablePanelFields): Promise<void> {
   ]);
 }
 
+async function storeMutations(hash: string, genes: string[]): Promise<void> {
+  await getDb().transaction([
+    { sql: 'DELETE FROM gene_mutations WHERE content_hash = $hash', params: { hash } },
+    {
+      sql: 'INSERT INTO gene_mutations (content_hash, genes, read_at) VALUES ($hash, $genes, $read_at)',
+      params: { hash, genes: JSON.stringify(genes), read_at: new Date().toISOString() },
+    },
+  ]);
+}
+
+/** Every stored mutation read, keyed by content hash. */
+export async function loadMutations(): Promise<Map<string, MutationRecord>> {
+  const rows = await getDb().select<{ content_hash: string; genes: string; read_at: string }[]>(
+    'SELECT content_hash, genes, read_at FROM gene_mutations',
+  );
+  return new Map(rows.map((r) => [r.content_hash, { ...r, genes: JSON.parse(r.genes) as string[] }]));
+}
+
+async function applyGenetics(
+  g: GeneticsCapture,
+  owned: readonly Pet[],
+  stabled: readonly Pet[],
+): Promise<GeneticsOutcome> {
+  const pet = matchPetName(g.name, stabled) ?? matchPetName(g.name, owned);
+  if (!pet) return { kind: 'unmatched', name: g.name };
+  const species = appearanceSpecies(pet.species) ?? pet.species;
+  const expected = GENETICS_ROWS[species] ?? g.rows;
+  // A grid cut off (another window over it) would miss mutations: store
+  // nothing rather than a wrong "none".
+  if (g.rows !== expected) return { kind: 'partial', pet, rows: g.rows, expected };
+  await storeMutations(pet.content_hash, g.mutated);
+  return { kind: 'stored', pet, mutated: g.mutated };
+}
+
 export async function panelRecordFor(contentHash: string): Promise<PanelRecord | null> {
   const rows = await getDb().select<(Omit<PanelRecord, 'attributes'> & { attributes: string })[]>(
     'SELECT * FROM stable_panel_reads WHERE content_hash = $hash',
@@ -125,10 +185,26 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     return { ok: false, reason: String(err) };
   }
   const fields = parseStablePanel(capture.lines);
-  if (!fields.name) return { ok: false, reason: 'Found the stable panel but could not read the name on it.' };
-
   const owned = pets.filter((p) => !p.wild);
   const stabled = owned.filter((p) => p.stabled);
+  const genetics = capture.genetics ? await applyGenetics(capture.genetics, owned, stabled) : null;
+  if (!fields.name) {
+    if (genetics) {
+      const read: StableRead = {
+        fields,
+        pet: genetics.kind === 'unmatched' ? null : genetics.pet,
+        look: null,
+        portrait: null,
+        attributes: { kind: 'none' },
+        father: null,
+        mother: null,
+        genetics,
+      };
+      return { ok: true, read };
+    }
+    return { ok: false, reason: 'Found the stable panel but could not read the name on it.' };
+  }
+
   const pet = matchPetName(fields.name, stabled) ?? matchPetName(fields.name, owned);
   const parent = (name: string | null) => (name ? matchPetName(name, owned) : null);
   const read: StableRead = {
@@ -139,6 +215,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     attributes: { kind: 'none' },
     father: parent(fields.father),
     mother: parent(fields.mother),
+    genetics,
   };
   if (!pet) return { ok: true, read };
 

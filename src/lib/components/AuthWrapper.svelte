@@ -11,7 +11,7 @@ import {
   backfillPetLociIfNeeded,
   backfillPositiveGenesIfNeeded,
 } from '#lib/services/petService.js';
-import { captureAfterImport, refreshObserved } from '#lib/stores/appearance.js';
+import { captureAfterImport, refreshMutations, refreshObserved } from '#lib/stores/appearance.js';
 import { refreshPendingImportCount } from '#lib/stores/gameImport.js';
 import { appState } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
@@ -104,6 +104,7 @@ onMount(async () => {
   await settingsActions.load();
   ready = true;
   void refreshObserved();
+  void refreshMutations();
 
   // Run startup backfills sequentially, off the critical path. They each
   // briefly hold SQLite's writer lock; running them in parallel just makes

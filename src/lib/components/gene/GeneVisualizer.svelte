@@ -17,6 +17,7 @@ import { getGeneEffectsCached } from '#lib/services/geneService.js';
 import { explainQuality } from '#lib/services/geneticQualityService.js';
 import { loadPetGridFromDb } from '#lib/services/petService.js';
 import { loadGeneImpact, STUDYABLE_SPECIES, studyInputsKey } from '#lib/services/studyService.js';
+import { mutations } from '#lib/stores/appearance.js';
 import { corpusRevision } from '#lib/stores/corpus.js';
 import { pets as petList } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
@@ -530,6 +531,9 @@ const qualityError = $derived(quality.error ? 'Could not score this pet' : null)
 const qualityGeneRows = $derived(qualityReport ? qualityRows(qualityReport.result.contributions) : []);
 /** A gene picked in the drawer list, outlined on the grid. */
 let highlightedGene = $state<string | null>(null);
+
+/** Genes the game draws as mutated (red) for this genome, from Read stable. */
+const mutatedGenes = $derived(new Set(pet?.content_hash ? ($mutations.get(pet.content_hash)?.genes ?? []) : []));
 
 $effect(() => {
   if (!qualityStyleEl) return;
@@ -1662,6 +1666,7 @@ const blockIndices = $derived.by(() => {
                                                             <div
                                                                 class={currentView === "appearance" ? cell.appearanceCls : currentView === "rarity" || currentView === "impact" || currentView === "quality" ? cell.rarityCls : cell.attributeCls}
                                                                 data-gene-id={cell.id}
+                                                                data-mutated={mutatedGenes.has(cell.id) ? '' : undefined}
                                                                 data-gene-type={cell.type}
                                                                 data-effect={cell.effect}
                                                                 data-appearance-effect={cell.appearanceEffect}
@@ -1674,7 +1679,7 @@ const blockIndices = $derived.by(() => {
                                                                 data-ctxneg={cell.ctxneg}
                                                                 role="button"
                                                                 tabindex="0"
-                                                                aria-label={`Gene ${cell.id}${cell.effect ? ': ' + cell.effect : ''}`}
+                                                                aria-label={`Gene ${cell.id}${mutatedGenes.has(cell.id) ? ' (mutated)' : ''}${cell.effect ? ': ' + cell.effect : ''}`}
                                                             >{#if cell.type === "?"}<span class="gene-unknown-symbol" title="Unknown gene">?</span>{/if}</div>
                                                         {/if}
                                                     </td>

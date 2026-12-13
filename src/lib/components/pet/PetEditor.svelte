@@ -3,6 +3,7 @@ import { FlaskConicalOff, House, PawPrint, Star } from '@lucide/svelte';
 import { untrack } from 'svelte';
 import DetailOverlay from '#lib/components/shared/DetailOverlay.svelte';
 import { getAllAttributeDisplayInfo, getAllAttributeNames } from '#lib/services/configService.js';
+import { mutations } from '#lib/stores/appearance.js';
 import { allTags as allTagsStore, appState } from '#lib/stores/pets.js';
 import type { AttributeInfo, Gender, Pet } from '#lib/types/index.js';
 import { HORSE_BREEDS } from '#lib/types/index.js';
@@ -296,6 +297,19 @@ function updateAttribute(attrKey: string, value: string): void {
             </div>
           </section>
 
+          {#if $mutations.has(pet.content_hash)}
+            {@const m = $mutations.get(pet.content_hash)}
+            <section class="form-section" data-testid="pet-editor-mutations">
+              <h3>Mutated genes</h3>
+              {#if m && m.genes.length > 0}
+                <p class="mutation-line mutated">{m.genes.join(', ')}</p>
+              {:else}
+                <p class="mutation-line">None in the game's Genetics window.</p>
+              {/if}
+              <p class="mutation-note">Read from the game {m ? new Date(m.read_at).toLocaleString() : ''}. Shown ringed in red on the gene grid.</p>
+            </section>
+          {/if}
+
           {#if appearanceSpecies(pet.species)}
             <section class="form-section" data-testid="pet-editor-look">
               <h3>Recorded look</h3>
@@ -578,5 +592,21 @@ function updateAttribute(attrKey: string, value: string): void {
     display: flex;
     gap: var(--space-sm);
     justify-content: center;
+  }
+  .mutation-line {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .mutation-line.mutated {
+    color: var(--error-text);
+    font-weight: 600;
+  }
+
+  .mutation-note {
+    margin: var(--space-2xs) 0 0;
+    font-size: 11px;
+    color: var(--text-tertiary);
   }
 </style>

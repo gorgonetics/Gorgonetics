@@ -650,6 +650,26 @@ const MIGRATIONS: Migration[] = [
       ]);
     },
   },
+  {
+    version: 27,
+    description: 'Store which genes the game draws as mutated for each genome',
+    up: async () => {
+      // Mutations show only in the game's Genetics window (red symbols); the
+      // saved gene file does not mark them. `genes` is a JSON array of gene
+      // ids (e.g. ["24G1","35B4"]); an empty array records a read that found
+      // none. One row per hash, replaced on each read.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS gene_mutations (
+            content_hash TEXT PRIMARY KEY,
+            genes TEXT NOT NULL DEFAULT '[]',
+            read_at TEXT NOT NULL
+          )`,
+        },
+        { sql: 'PRAGMA user_version = 27' },
+      ]);
+    },
+  },
 ];
 
 /** Derived from the last migration — no manual bookkeeping needed. */

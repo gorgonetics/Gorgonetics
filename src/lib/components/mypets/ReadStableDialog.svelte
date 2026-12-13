@@ -8,7 +8,7 @@
  */
 import { onDestroy, onMount } from 'svelte';
 import { readStable, type StableRead } from '#lib/services/stableReadService.js';
-import { refreshObserved, screenshotOnRecord } from '#lib/stores/appearance.js';
+import { refreshMutations, refreshObserved, screenshotOnRecord } from '#lib/stores/appearance.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
 import { capitalize } from '#lib/utils/string.js';
@@ -45,6 +45,7 @@ async function readNow(): Promise<void> {
       : { id, at: new Date(), error: result.reason };
     entries = [entry, ...entries].slice(0, 30);
     await refreshObserved();
+    await refreshMutations();
   } catch (err) {
     entries = [{ id, at: new Date(), error: String(err) }, ...entries];
   } finally {
@@ -115,6 +116,7 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
       <ol class="rs-steps">
         <li>In game, open <b>View Stable</b> and select an animal.</li>
         <li>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> (works while the game is in front), then select the next one.</li>
+        <li>Optional: open its <b>Genes</b> window beside the panel to also record mutated genes (drawn red in game).</li>
       </ol>
       <p class="rs-muted">
         Each read records the animal's look, fills its attributes if it has none (or shows where they differ), and keeps
@@ -141,7 +143,7 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                 {#if entry.read?.pet}
                   {entry.read.pet.name}
                 {:else if entry.read}
-                  No pet named “{entry.read.fields.name}”
+                  No pet named “{entry.read.fields.name ?? (entry.read.genetics?.kind === 'unmatched' ? entry.read.genetics.name : '?')}”
                 {:else}
                   Could not read
                 {/if}
@@ -185,6 +187,19 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                     <li class="rs-parents">
                       Parents: {read.fields.father ?? '?'}{read.father ? ' ✓' : ''} × {read.fields.mother ?? '?'}{read.mother ? ' ✓' : ''}
                     </li>
+                  {/if}
+                  {#if read.genetics?.kind === 'stored'}
+                    {#if read.genetics.pet.id !== read.pet.id}
+                      <li class="bad">Genetics window shows {read.genetics.pet.name}, not this animal: mutations saved for {read.genetics.pet.name}</li>
+                    {:else if read.genetics.mutated.length > 0}
+                      <li class="rs-mutated">Mutated genes: {read.genetics.mutated.join(', ')}</li>
+                    {:else}
+                      <li class="ok">No mutated genes</li>
+                    {/if}
+                  {:else if read.genetics?.kind === 'partial'}
+                    <li class="bad">Genetics window partly hidden ({read.genetics.rows} of {read.genetics.expected} rows): mutations not saved</li>
+                  {:else if read.genetics?.kind === 'unmatched'}
+                    <li class="bad">Genetics window shows “{read.genetics.name}”, which matches no pet</li>
                   {/if}
                 </ul>
               {/if}
@@ -313,6 +328,11 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
     color: var(--text-secondary);
     font-size: 11px;
     cursor: pointer;
+  }
+
+  .rs-mutated {
+    color: var(--error-text);
+    font-weight: 600;
   }
 
   .rs-parents {
