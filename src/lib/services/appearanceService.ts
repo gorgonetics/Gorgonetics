@@ -21,6 +21,7 @@ import {
   expectedBreedCode,
   MANUAL_WINDOW_MS,
   type ManualPick,
+  type ObservationStatus,
   observationKey,
   observationsFromPairs,
   pickManual,
@@ -159,7 +160,7 @@ export async function deleteObservation(id: number): Promise<void> {
   await getDb().execute('DELETE FROM appearance_observations WHERE id = $id', { id });
 }
 
-/** Store observations not stored yet. Returns how many were new. */
+/** Store observations not stored yet, and confirm stored ones a confirmed copy names. Returns how many were new. */
 export async function recordObservations(observations: readonly AppearanceObservation[]): Promise<number> {
   if (observations.length === 0) return 0;
   // Deduped here rather than by `INSERT OR IGNORE` alone: the in-memory
@@ -167,10 +168,22 @@ export async function recordObservations(observations: readonly AppearanceObserv
   const existing = new Set((await listObservations()).map(observationKey));
   const created = new Date().toISOString();
   const statements: TxStatement[] = [];
+  let added = 0;
   for (const o of observations) {
     const key = observationKey(o);
-    if (existing.has(key)) continue;
+    if (existing.has(key)) {
+      // The player confirming a look Read stable stored as inferred.
+      if (o.status === 'confirmed') {
+        statements.push({
+          sql: `UPDATE appearance_observations SET status = $status
+            WHERE content_hash = $hash AND descriptor_key = $key AND viewed_at = $viewed`,
+          params: { status: 'confirmed', hash: o.content_hash, key: o.descriptor_key, viewed: o.viewed_at },
+        });
+      }
+      continue;
+    }
     existing.add(key);
+    added++;
     statements.push({
       sql: `INSERT OR IGNORE INTO appearance_observations
         (content_hash, species, breed_code, params, descriptor_key, viewed_at, status, source, gap_ms, created_at)
@@ -190,7 +203,7 @@ export async function recordObservations(observations: readonly AppearanceObserv
     });
   }
   if (statements.length > 0) await getDb().transaction(statements);
-  return statements.length;
+  return added;
 }
 
 // --- capture ---
@@ -248,10 +261,16 @@ export type OnScreenResult =
 /**
  * The player says `pet` is on screen in the stable: pair it with the look
  * logged in the last minute. With `chosenKey`, store that candidate (after
- * a `choose` answer). Stored as confirmed. With `replace`, the pet's other looks
+ * a `choose` answer). Stored as confirmed, unless `status` says otherwise: Read
+ * stable picks the look without the player seeing it, so it stores inferred. With `replace`, the pet's other looks
  * are removed once the new one is stored (correcting a wrong pairing).
  */
-export async function pairOnScreen(pet: Pet, chosenKey?: string, replace = false): Promise<OnScreenResult> {
+export async function pairOnScreen(
+  pet: Pet,
+  chosenKey?: string,
+  replace = false,
+  status: ObservationStatus = 'confirmed',
+): Promise<OnScreenResult> {
   const species = appearanceSpecies(pet.species);
   if (!species) return { kind: 'error', reason: 'Only horses, bees and wasps are studied.' };
   const read = await readGameLogs();
@@ -269,7 +288,7 @@ export async function pairOnScreen(pet: Pet, chosenKey?: string, replace = false
     descriptor = chosenKey ? pick.descriptors.find((d) => d.key === chosenKey) : undefined;
     if (!descriptor) return { kind: 'choose', descriptors: pick.descriptors };
   }
-  await recordObservations([toObservation(pet.content_hash, descriptor, 'confirmed', 'manual', null)]);
+  await recordObservations([toObservation(pet.content_hash, descriptor, status, 'manual', null)]);
   if (replace) {
     // A correction: the look just confirmed supersedes this pet's others.
     for (const o of await observationsFor(pet.content_hash)) {

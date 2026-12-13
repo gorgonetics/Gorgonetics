@@ -45,4 +45,14 @@ describe('appearance observations storage', () => {
     expect((await observationsFor('h1')).map((o) => o.descriptor_key)).toEqual(['k1']);
     expect(await observedHashes()).toEqual(new Set(['h1', 'h2']));
   });
+
+  it('confirms a look stored as inferred when the player confirms the same view', async () => {
+    const inferred = { ...obs('h1', 'k1', '2026-12-12T20:00:00.000Z'), status: 'inferred' as const };
+    expect(await recordObservations([inferred])).toBe(1);
+    expect(await recordObservations([{ ...inferred, status: 'confirmed' }])).toBe(0);
+    expect((await observationsFor('h1')).map((o) => o.status)).toEqual(['confirmed']);
+    // An inferred copy never downgrades a confirmed look.
+    await recordObservations([inferred]);
+    expect((await observationsFor('h1')).map((o) => o.status)).toEqual(['confirmed']);
+  });
 });
