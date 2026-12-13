@@ -325,11 +325,27 @@ pub fn capture_game() -> Result<(RgbaImage, String), String> {
     Ok((image, title))
 }
 
-fn is_black(img: &RgbaImage, x: u32, y: u32) -> bool {
+/// The preview box is one flat dark shade, but not the same one everywhere:
+/// 0,0,0 in one stable, 13,11,10 in another, 22,20,17 behind an unborn foal.
+/// The darkest panel art around it is about 27,23,22. Take the commonest
+/// shade darker than that in the search area as the box's.
+fn box_shade(img: &RgbaImage, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> Option<[u8; 3]> {
+    let mut counts: std::collections::HashMap<[u8; 3], u32> = std::collections::HashMap::new();
+    for y in ys.step_by(2) {
+        for x in xs.clone().step_by(2) {
+            let p = img.get_pixel(x, y);
+            if p[0] < 26 && p[1] < 26 && p[2] < 26 {
+                *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|&(_, n)| n).map(|(c, _)| c)
+}
+
+fn is_black(img: &RgbaImage, shade: [u8; 3], x: u32, y: u32) -> bool {
     let p = img.get_pixel(x, y);
-    // The preview box is pure black or near it (13,11,10 seen in another
-    // stable); the darkest panel art around it is about 27,23,22.
-    p[0] < 18 && p[1] < 18 && p[2] < 18
+    // Flat: the panel border next to it is only 3 to 5 shades lighter.
+    (0..3).all(|i| p[i].abs_diff(shade[i]) <= 2)
 }
 
 /// The black preview box above the "Name:" label: the longest run of columns,
@@ -344,7 +360,8 @@ pub fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32
     if bottom <= top + 10 || right <= left + 10 {
         return None;
     }
-    let black_share_col = |x: u32| (top..bottom).filter(|&y| is_black(img, x, y)).count() as f32 / (bottom - top) as f32;
+    let shade = box_shade(img, left..right, top..bottom)?;
+    let black_share_col = |x: u32| (top..bottom).filter(|&y| is_black(img, shade, x, y)).count() as f32 / (bottom - top) as f32;
     let cols: Vec<bool> = (left..right).map(|x| black_share_col(x) > 0.2).collect();
     // The longest run of black columns.
     let (mut best, mut run_start) = ((0usize, 0usize), None::<usize>);
@@ -372,7 +389,7 @@ pub fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32
     if cx1 - cx0 < (unit * 10.0) as u32 {
         return None;
     }
-    let black_share_row = |y: u32| (cx0..cx1).filter(|&x| is_black(img, x, y)).count() as f32 / (cx1 - cx0) as f32;
+    let black_share_row = |y: u32| (cx0..cx1).filter(|&x| is_black(img, shade, x, y)).count() as f32 / (cx1 - cx0) as f32;
     let rows: Vec<u32> = (top..bottom).filter(|&y| black_share_row(y) > 0.2).collect();
     let (ry0, ry1) = (*rows.first()?, *rows.last()? + 1);
     if ry1 - ry0 < (unit * 5.0) as u32 {
@@ -385,7 +402,7 @@ pub fn find_portrait(img: &RgbaImage, label: &TextLine) -> Option<(u32, u32, u32
     for y in ry0..ry1 {
         for x in cx0..cx1 {
             let in_cog = x + cog >= cx1 && y < ry0 + cog;
-            if !in_cog && !is_black(img, x, y) {
+            if !in_cog && !is_black(img, shade, x, y) {
                 ax0 = ax0.min(x);
                 ay0 = ay0.min(y);
                 ax1 = ax1.max(x + 1);
