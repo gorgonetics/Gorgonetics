@@ -48,6 +48,16 @@ const REPLACE_KEYS: Record<string, string[]> = {
 };
 
 /**
+ * Unique keys `INSERT OR IGNORE` checks, per table, beyond `id` and
+ * pet_tags(pet_id, tag): what real SQLite enforces from the schema.
+ */
+const IGNORE_KEYS: Record<string, string[]> = {
+  appearance_observations: ['content_hash', 'descriptor_key', 'viewed_at'],
+  gene_mutations: ['content_hash'],
+  stable_panel_reads: ['content_hash'],
+};
+
+/**
  * Build a named-placeholder `IN (…)` clause and the matching params
  * object for use with `db.select` / `db.execute`. Pairs N values with
  * `$prefix0..N-1`:
@@ -431,7 +441,8 @@ class InMemoryDatabase implements DatabaseAdapter {
             const isDuplicate = this.tables[table].some(
               (r) =>
                 (row.pet_id !== undefined && r.pet_id === row.pet_id && r.tag === row.tag) ||
-                (row.id !== undefined && r.id === row.id),
+                (row.id !== undefined && r.id === row.id) ||
+                (IGNORE_KEYS[table]?.every((k) => row[k] !== undefined && r[k] === row[k]) ?? false),
             );
             if (isDuplicate) continue;
           }

@@ -11,6 +11,7 @@ import {
   backfillPetLociIfNeeded,
   backfillPositiveGenesIfNeeded,
 } from '#lib/services/petService.js';
+import { captureAfterImport, refreshMutations, refreshObserved } from '#lib/stores/appearance.js';
 import { refreshPendingImportCount } from '#lib/stores/gameImport.js';
 import { appState } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
@@ -28,6 +29,25 @@ let backfillsDone = $state(false);
 let liveScanRunning = false;
 let pendingRescan = false;
 
+let captureRunning = false;
+let captureAgain = false;
+
+async function runCapture(): Promise<void> {
+  if (captureRunning) {
+    captureAgain = true;
+    return;
+  }
+  captureRunning = true;
+  try {
+    do {
+      captureAgain = false;
+      await captureAfterImport();
+    } while (captureAgain);
+  } finally {
+    captureRunning = false;
+  }
+}
+
 async function runLiveScan(): Promise<void> {
   // Drop into a queued state instead of starting a parallel scan —
   // a file written during a long scan would otherwise be missed
@@ -43,6 +63,10 @@ async function runLiveScan(): Promise<void> {
       // autoScanGameFolder refreshes the pets store itself on a DB change (#253).
       await autoScanGameFolder();
     } while (pendingRescan);
+    // Pair what was just saved with the look viewed before it (§1a). It
+    // re-reads the game logs, so it runs once after the scans, off the scan
+    // loop: a re-save of a known pet imports nothing but can still pair.
+    void runCapture();
   } catch (err) {
     console.warn('live game-folder scan failed:', err);
   } finally {
@@ -100,6 +124,8 @@ onMount(async () => {
   await loadDemoPetsIfNeeded();
   await settingsActions.load();
   ready = true;
+  void refreshObserved();
+  void refreshMutations();
 
   // Run startup backfills sequentially, off the critical path. They each
   // briefly hold SQLite's writer lock; running them in parallel just makes

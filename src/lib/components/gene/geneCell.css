@@ -751,3 +751,11 @@
 .gene-markings.gene-recessive {
   background-color: rgba(22, 160, 133, 0.15); /* #16a085 */
 }
+
+/* A gene the game draws red in its Genetics window (a mutation), as read by
+   Read stable: a red ring that survives every lens's fill colour. */
+.gene-cell[data-mutated] {
+  outline: 2px solid #d64545;
+  outline-offset: 1px;
+  z-index: 1;
+}

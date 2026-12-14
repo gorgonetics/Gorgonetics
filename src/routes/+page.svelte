@@ -3,6 +3,7 @@ import { onMount } from 'svelte';
 import BreedView from '#lib/components/breeding/BreedView.svelte';
 import CaptureView from '#lib/components/capture/CaptureView.svelte';
 import CommunityTab from '#lib/components/community/CommunityTab.svelte';
+import PlayerLogWatcher from '#lib/components/dev/PlayerLogWatcher.svelte';
 import ReferenceView from '#lib/components/gene/ReferenceView.svelte';
 import SettingsView from '#lib/components/layout/SettingsView.svelte';
 import MyPets from '#lib/components/mypets/MyPets.svelte';
@@ -11,6 +12,11 @@ import StatusBanner from '#lib/components/shared/StatusBanner.svelte';
 import StudyView from '#lib/components/study/StudyView.svelte';
 import { activeTab, appState, error, loading, notice, pets } from '#lib/stores/pets.js';
 import { editingPet, settingsOpen, uiActions } from '#lib/stores/ui.js';
+import { isTauri } from '#lib/utils/environment.js';
+
+// The log watcher tails files on disk, so it only exists in the Tauri dev
+// build. In a plain browser (the E2E suite) it would only cover the page.
+const showLogWatcher = import.meta.env.DEV && isTauri();
 
 onMount(async () => {
   await appState.loadPets();
@@ -64,6 +70,10 @@ onMount(async () => {
 		{#key $editingPet.id}
 			<PetEditor pet={$editingPet} onClose={uiActions.closeEditor} onSave={uiActions.closeEditor} />
 		{/key}
+	{/if}
+
+	{#if showLogWatcher}
+		<PlayerLogWatcher />
 	{/if}
 
 	{#if $settingsOpen}

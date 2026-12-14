@@ -1,6 +1,6 @@
 [package]
 name = "gorgonetics"
-version = "0.12.2"
+version = "0.13.0"
 description = "Gorgonetics - Pet Genetics Breeding Tool"
 authors = ["Javier Lopez Pena"]
 license = "MIT"
@@ -37,18 +37,47 @@ tauri = { version = "2.12.1", features = ["protocol-asset"] }
 tauri-plugin-log = "2"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
+tauri-plugin-fs = { version = "2", features = ["watch"] }
 # Used by the db_execute_transaction command to access sqlx's transaction
 # API directly — tauri-plugin-sql exposes only per-statement execute(),
 # so multi-statement atomicity needs a custom command (see issue #153).
-sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tokio = { version = "1", features = ["sync"] }
 # write_zip streams the backup archive to disk so a large image library is
 # never fully resident in the webview's JS heap (issue #92). Stored-only:
 # images are already-compressed PNG/JPEG, so deflate buys nothing and we skip
 # the flate2 dependency.
 zip = { version = "9", default-features = false }
+# capture_game_window: one-click screenshot of the game window into a pet's
+# gallery (appearance study, design §1c).
+xcap = "0.10"
+# Reads the game's stable panel and Genetics title. Pure Rust, every desktop
+# platform; models embedded from resources/ocr (CC-BY-SA 4.0).
+ocrs = "0.14"
+rten = "0.28"
+rten-imageproc = "0.28"
 
 [target."cfg(not(any(target_os = \"android\", target_os = \"ios\")))".dependencies]
+# Read stable: a shortcut that works while the game has focus.
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+
+# The OCR engine is unusably slow unoptimised (ocrs README): optimise it
+# even in dev builds.
+[profile.dev.package.ocrs]
+opt-level = 3
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-base]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3

@@ -1,3 +1,5 @@
+pub mod stable_capture;
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -51,7 +53,11 @@ async fn db_execute_transaction(
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let mut results = Vec::with_capacity(statements.len());
     for stmt in statements {
-        let mut q = sqlx::query(&stmt.sql);
+        // sqlx 0.9 refuses non-'static SQL unless it is explicitly marked.
+        // The statements come from our own frontend, with values bound as
+        // parameters below, exactly as tauri-plugin-sql's own `execute`
+        // does (it wraps its SQL in AssertSqlSafe too).
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(stmt.sql));
         for v in stmt.params {
             if v.is_null() {
                 q = q.bind(None::<JsonValue>);
@@ -393,6 +399,137 @@ fn cleanup_backup_on_launch(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(serde::Serialize)]
+struct LogChunk {
+    /// Text read from the start offset to the end of the file (lossy UTF-8).
+    text: String,
+    /// Offset to pass on the next call.
+    next_offset: u64,
+    /// True when the file shrank (the game restarted and rewrote it), so reading began again at 0.
+    reset: bool,
+}
+
+#[derive(serde::Serialize)]
+struct GameCapture {
+    /// File name under `images/{pet_id}/` in the app data folder.
+    filename: String,
+    /// The captured window's title, so the UI can say what it grabbed.
+    window: String,
+}
+
+/// Screenshot the game window into a pet's image folder (appearance study,
+/// design §1c): the player has the animal on screen and records its look,
+/// so the picture is taken in the same click. The window is found by title;
+/// an exact "Project Gorgon" wins over titles that merely contain it (a
+/// browser tab on the wiki, say). A minimised window cannot be captured.
+#[tauri::command]
+async fn capture_game_window(app: tauri::AppHandle, pet_id: i64) -> Result<GameCapture, String> {
+    if pet_id <= 0 {
+        return Err("invalid pet id".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("images")
+        .join(pet_id.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (image, window) = stable_capture::capture_game()?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let filename = format!("screenshot-{millis}.png");
+        image
+            .save(dir.join(&filename))
+            .map_err(|e| format!("could not save the screenshot: {e}"))?;
+        Ok(GameCapture { filename, window })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Capture the game and read the stable panel: the text lines and a cropped
+/// portrait, kept in the cache's captures folder until attached to a pet.
+#[tauri::command]
+async fn read_stable_panel(app: tauri::AppHandle) -> Result<stable_capture::StablePanel, String> {
+    let captures = stable_capture::captures_dir(app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    tauri::async_runtime::spawn_blocking(move || stable_capture::read_stable_panel(&captures))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Move a capture from `read_stable_panel` into a pet's image folder.
+#[tauri::command]
+fn attach_capture(app: tauri::AppHandle, pet_id: i64, name: String) -> Result<stable_capture::Attached, String> {
+    if pet_id <= 0 {
+        return Err("invalid pet id".into());
+    }
+    let captures = stable_capture::captures_dir(app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    let images = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("images")
+        .join(pet_id.to_string());
+    stable_capture::attach(&captures, &images, &name)
+}
+
+/// Read a text file from a byte offset to its end. The dev Player.log watcher
+/// polls this to tail the game's log without re-reading the whole file.
+#[tauri::command]
+fn read_log_from(path: String, offset: u64) -> Result<LogChunk, String> {
+    // Reads any path the webview names, so it stays out of release builds.
+    if !cfg!(debug_assertions) {
+        return Err("read_log_from is for dev builds only".into());
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(&path).map_err(|e| format!("open {path}: {e}"))?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let (start, reset) = if len < offset { (0, true) } else { (offset, false) };
+    file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let next_offset = start + buf.len() as u64;
+    Ok(LogChunk {
+        text: String::from_utf8_lossy(&buf).into_owned(),
+        next_offset,
+        reset,
+    })
+}
+
+#[derive(serde::Serialize)]
+struct FileTime {
+    name: String,
+    /// Modification time, UTC milliseconds since the epoch.
+    modified_ms: u64,
+}
+
+/// Names and modification times of the `Genes_*.txt` files in a folder: the
+/// save time of each genome when the chat log has no line for it.
+#[tauri::command]
+fn list_genome_saves(dir: String) -> Result<Vec<FileTime>, String> {
+    if !cfg!(debug_assertions) {
+        return Err("list_genome_saves is for dev builds only".into());
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| format!("read {dir}: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("Genes_") && name.ends_with(".txt")) {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        let modified_ms = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis() as u64;
+        out.push(FileTime { name, modified_ms });
+    }
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -401,10 +538,15 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             db_execute_transaction,
+            capture_game_window,
+            read_stable_panel,
+            attach_capture,
             write_zip,
             backup_before_update,
             get_update_backup,
-            cleanup_update_backup
+            cleanup_update_backup,
+            read_log_from,
+            list_genome_saves
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -419,6 +561,9 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_process::init())?;
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             #[cfg(desktop)]
             cleanup_backup_on_launch(app.handle());
             Ok(())
