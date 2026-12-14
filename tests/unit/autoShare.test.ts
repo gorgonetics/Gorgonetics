@@ -31,10 +31,15 @@ vi.mock('#lib/firebase.js', () => ({
 
 vi.mock('#lib/stores/settings.js', () => ({ settings: h.settings.store }));
 vi.mock('#lib/stores/pets.js', () => ({ pets: h.pets.store }));
-vi.mock('#lib/services/shareService.js', () => ({ uploadPets: vi.fn() }));
+vi.mock('#lib/services/shareService.js', () => ({ uploadPet: vi.fn(), uploadPets: vi.fn() }));
 
-import { AUTO_SHARE_ON_IMPORT, autoShareImportedPets, summarizeAutoShare } from '#lib/services/autoShare.js';
-import { uploadPets } from '#lib/services/shareService.js';
+import {
+  AUTO_SHARE_ON_IMPORT,
+  autoShareImportedPets,
+  autoShareReadPet,
+  summarizeAutoShare,
+} from '#lib/services/autoShare.js';
+import { uploadPet, uploadPets } from '#lib/services/shareService.js';
 
 const uploadPetsMock = vi.mocked(uploadPets);
 
@@ -142,5 +147,64 @@ describe('summarizeAutoShare', () => {
     expect(summarizeAutoShare(summary({ created: 2, alreadyShared: 1, failed: 1 }))).toBe(
       '2 shared to community, 1 already shared, 1 failed to share',
     );
+  });
+});
+
+describe('autoShareReadPet', () => {
+  beforeEach(() => {
+    uploadPetsMock.mockReset();
+    vi.mocked(uploadPet).mockReset();
+    h.placeholder = false;
+    h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true });
+    h.pets.set([STRUCTURED_1, UNSTRUCTURED_2]);
+  });
+
+  /** The options the read path hands to uploadPet for its one pet. */
+  async function uploadOptions(petId: number) {
+    uploadPetsMock.mockImplementation(async (list, opts) => {
+      await opts?.upload?.(list[0] as never);
+      return summary({ created: 1 });
+    });
+    await autoShareReadPet(petId);
+    return vi.mocked(uploadPet).mock.calls[0][2];
+  }
+
+  it('only corrects a pet already in the catalogue, never shares it first', async () => {
+    expect(await uploadOptions(1)).toEqual({ onlyIfShared: true, keepPublishedMetadata: false });
+    expect(uploadPetsMock.mock.calls[0][0]).toEqual([{ ...STRUCTURED_1, notes: '' }]);
+  });
+
+  it('keeps the published attributes for a pet with an unstructured name, rather than skipping it', async () => {
+    expect(await uploadOptions(2)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
+  });
+
+  it('does nothing when the setting is off', async () => {
+    h.settings.set({});
+    expect(await autoShareReadPet(1)).toBeNull();
+    expect(uploadPetsMock).not.toHaveBeenCalled();
+  });
+
+  it('runs reads one after another', async () => {
+    let release: () => void = () => {};
+    const order: string[] = [];
+    uploadPetsMock
+      .mockImplementationOnce(async () => {
+        order.push('first start');
+        await new Promise<void>((r) => {
+          release = r;
+        });
+        order.push('first end');
+        return summary();
+      })
+      .mockImplementationOnce(async () => {
+        order.push('second start');
+        return summary();
+      });
+    const first = autoShareReadPet(1);
+    const second = autoShareReadPet(1);
+    await vi.waitFor(() => expect(order).toEqual(['first start']));
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first start', 'first end', 'second start']);
   });
 });

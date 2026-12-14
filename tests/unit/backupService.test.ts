@@ -629,6 +629,16 @@ describe('Backup Service', () => {
       expect(await counts()).toEqual([1, 1, 1]);
     });
 
+    it('skips a damaged table file and restores the others', async () => {
+      await seed();
+      const zip = await JSZip.loadAsync(await exportToBytes());
+      zip.file('gene_mutations.json', '[{"content_hash": "hash_abc", "genes"');
+      await getDb().execute('DELETE FROM appearance_observations');
+      await getDb().execute('DELETE FROM stable_panel_reads');
+      await importDatabase(await zip.generateAsync({ type: 'uint8array' }), opts('replace'));
+      expect(await counts()).toEqual([1, 1, 1]);
+    });
+
     it('an older backup without the tables leaves them alone', async () => {
       await seed();
       await importDatabase(await buildZip({ pets: [samplePet] }), opts('replace'));

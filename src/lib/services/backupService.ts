@@ -427,7 +427,15 @@ async function importPetSideTables(zip: JSZip, options: ImportOptions): Promise<
   for (const t of PET_SIDE_TABLES) {
     const file = zip.file(`${t.table}.json`);
     if (!file) continue;
-    const parsed = JSON.parse(await file.async('string')) as unknown;
+    // A damaged table is skipped, like a malformed one: by now the pets and
+    // tags are restored, and the images still have to be.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await file.async('string'));
+    } catch (err) {
+      console.warn(`Backup import: skipped ${t.table}.json, which is not valid JSON:`, err);
+      continue;
+    }
     if (!Array.isArray(parsed)) continue;
     const rows = parsed.filter(
       (r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof r.content_hash === 'string',

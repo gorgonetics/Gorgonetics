@@ -142,8 +142,9 @@ export function cleanLook(raw: unknown): SharedLook | null {
 
 function readMutations(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const genes = [...new Set(raw.filter((g): g is string => typeof g === 'string' && GENE_ID.test(g)))];
-  return genes.slice(0, MUTATIONS_CAP).sort();
+  // Sorted before the cap, so the same genes in any order clean the same.
+  const genes = [...new Set(raw.filter((g): g is string => typeof g === 'string' && GENE_ID.test(g)))].sort();
+  return genes.slice(0, MUTATIONS_CAP);
 }
 
 function readParent(raw: unknown): string | undefined {

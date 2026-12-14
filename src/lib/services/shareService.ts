@@ -102,7 +102,29 @@ function buildAttributes(pet: Pet): Record<string, number> {
   return out;
 }
 
-export type UploadStatus = 'created' | 'already-shared';
+/**
+ * `not-shared`: nothing was written because the options held it back (see
+ * `UploadPetOptions`); never returned when no options are given.
+ */
+export type UploadStatus = 'created' | 'already-shared' | 'not-shared';
+
+export interface UploadPetOptions {
+  /** The extras to publish; loaded from the local DB when absent. */
+  extras?: ShareExtras;
+  /**
+   * Only append a correction to a genome already in the catalogue: a genome
+   * nobody shared yet is left unpublished (`not-shared`). For paths that
+   * publish without the user asking, like a stable read.
+   */
+  onlyIfShared?: boolean;
+  /**
+   * Publish the catalogue's latest attributes and tags instead of this
+   * pet's, so only the extras can change. For pets whose local attributes
+   * may be unreviewed defaults. An entry with no published attributes is
+   * left alone (`not-shared`).
+   */
+  keepPublishedMetadata?: boolean;
+}
 
 export interface UploadResult {
   status: UploadStatus;
@@ -128,15 +150,23 @@ export interface UploadResult {
 export async function uploadPet(
   pet: Pet,
   db: Firestore = defaultFirestore,
-  opts: { extras?: ShareExtras } = {},
+  opts: UploadPetOptions = {},
 ): Promise<UploadResult> {
   // The look, mutations and parents recorded for this genome. Best-effort:
   // a failed local read publishes the metadata without them.
   const extras = opts.extras ?? (await loadShareExtras(pet.content_hash ?? '').catch(() => ({}) as ShareExtras));
-  return uploadPetMetadata(pet, db, extras);
+  // Cleaned as the catalogue reads them back (deduped, capped, trimmed), so
+  // comparing with what is published can't see a difference that only the
+  // cleaning makes, and re-sharing stays an idempotent no-op.
+  return uploadPetMetadata(pet, db, readShareExtras(extras as Record<string, unknown>), opts);
 }
 
-async function uploadPetMetadata(pet: Pet, db: Firestore, localExtras: ShareExtras): Promise<UploadResult> {
+async function uploadPetMetadata(
+  pet: Pet,
+  db: Firestore,
+  localExtras: ShareExtras,
+  opts: UploadPetOptions,
+): Promise<UploadResult> {
   if (!pet.content_hash) {
     throw new Error('uploadPet: pet.content_hash is required');
   }
@@ -181,6 +211,7 @@ async function uploadPetMetadata(pet: Pet, db: Firestore, localExtras: ShareExtr
   ]);
 
   if (!baseSnap.exists()) {
+    if (opts.onlyIfShared) return { status: 'not-shared', contentHash: pet.content_hash };
     // First share of this genome: metadata + blob written atomically.
     return firstShare(pet, metaRef, genomeRef, { ...payload, ...extrasPayload(localExtras) }, db);
   }
@@ -203,8 +234,16 @@ async function uploadPetMetadata(pet: Pet, db: Firestore, localExtras: ShareExtr
   const latest = mergeCorrectionIdentity(toMetadataSharedPet(pickLatestSnapshot(allSnaps)), base);
   const published = latestShareExtras(newestFirst(allSnaps).map((s) => readShareExtras(s.data() ?? {})));
   const extras = mergeShareExtras(localExtras, published);
-  if (metadataMatches(latest, pet) && sameShareExtras(extras, published)) {
+  if (opts.keepPublishedMetadata && !latest.attributes) {
+    return { status: 'not-shared', contentHash: pet.content_hash };
+  }
+  const metadataSame = opts.keepPublishedMetadata || metadataMatches(latest, pet);
+  if (metadataSame && sameShareExtras(extras, published)) {
     return { status: 'already-shared', contentHash: pet.content_hash };
+  }
+  if (opts.keepPublishedMetadata) {
+    payload.attributes = latest.attributes as Record<string, number>;
+    payload.tags = latest.tags;
   }
 
   // Attributes/tags/notes differ from the latest entry: append a correction.
@@ -455,8 +494,10 @@ export async function uploadPets(pets: Pet[], options: UploadPetsOptions = {}): 
           items.push({
             petId: pet.id,
             petName,
-            status: result.status === 'created' ? 'created' : 'already-shared',
+            status:
+              result.status === 'created' ? 'created' : result.status === 'not-shared' ? 'skipped' : 'already-shared',
             contentHash: result.contentHash,
+            ...(result.status === 'not-shared' ? { error: 'Not published: share this pet first.' } : {}),
           });
           break;
         } catch (err) {

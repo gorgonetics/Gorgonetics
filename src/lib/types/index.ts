@@ -1,7 +1,8 @@
-import type { ShareExtras } from '#lib/utils/shareExtras.js';
 /**
  * Core type definitions for Gorgonetics.
  */
+
+import type { ShareExtras } from '#lib/utils/shareExtras.js';
 
 // --- Enums ---
 
@@ -720,10 +721,9 @@ export interface DialogResult {
  * `SharedPet`s with `genomeData === undefined`; `getSharedPet` fetches
  * both halves and returns the combined record. The import / verify paths
  * require `genomeData` and throw if it's missing.
- */
-/**
- * A community catalogue entry. The optional look, mutations and parents
- * (`ShareExtras`) are what the game showed the uploader about the animal.
+ *
+ * The optional look, mutations and parents (`ShareExtras`) are what the
+ * game showed the uploader about the animal.
  */
 export interface SharedPet extends ShareExtras {
   contentHash: string;
