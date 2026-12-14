@@ -34,6 +34,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { getSharedPet, listPets, uploadPet } from '#lib/services/shareService.js';
 import { Gender } from '#lib/types/index.js';
 import { sha256Hex } from '#lib/utils/hash.js';
+import { BEE_LOOK_KEYS } from '#lib/utils/shareExtras.js';
 import { freshPet } from '../fixtures/sharePet.js';
 
 const META_COLLECTION = 'pets';
@@ -263,6 +264,19 @@ function validMetadata() {
   };
 }
 
+/** Valid metadata whose identity fields equal `pet`'s first share. */
+function validMetadataFor(pet: Awaited<ReturnType<typeof freshPet>>) {
+  return {
+    ...validMetadata(),
+    name: pet.name,
+    character: pet.breeder,
+    species: pet.species,
+    gender: pet.gender,
+    breed: pet.breed,
+    breeder: pet.breeder,
+  };
+}
+
 function validGenome() {
   return { genomeData: '[Overview]\nEntity=Buzz\n[Genes]\n' };
 }
@@ -322,11 +336,15 @@ describe('firestore.rules — /pets metadata schema', () => {
     ['tags > 30 entries', { tags: Array.from({ length: 31 }, (_, i) => `t${i}`) }],
     ['non-string entry in tags', { tags: ['ok', 42] }],
     ['over-long tag entry (>64 chars)', { tags: ['x'.repeat(65)] }],
+    ['over-long tag after short ones', { tags: ['a', 'b', 'x'.repeat(65)] }],
+    ['a tag containing a NUL character', { tags: ['a\u0000b'] }],
+    ['a boolean in tags', { tags: [true] }],
+    ['a map in tags', { tags: ['ok', { a: 1 }] }],
     ['uploaderUid != null', { uploaderUid: 'someone' }],
-    ['attribute above 100', { attributes: { ...validAttributes(), intelligence: 101 } }],
-    ['attribute below 0', { attributes: { ...validAttributes(), toughness: -1 } }],
     ['non-integer attribute', { attributes: { ...validAttributes(), ferocity: 50.5 } }],
     ['attributes missing a key', { attributes: { intelligence: 50 } }],
+    ['an extra attribute key', { attributes: { ...validAttributes(), charm: 1 } }],
+    ['a string attribute', { attributes: { ...validAttributes(), ferocity: 'x'.repeat(1000) } }],
     ['attributes not a map', { attributes: 'nope' }],
   ])('rejects %s', async (_label, override) => {
     await expectRejected(batchWrite(VALID_DOC_ID, override));
@@ -337,6 +355,23 @@ describe('firestore.rules — /pets metadata schema', () => {
     ['uppercase hex', 'A'.repeat(64)],
   ])('rejects /pets doc ID that does not match SHA-256 hex regex: %s', async (_label, badId) => {
     await expectRejected(batchWrite(badId));
+  });
+
+  it('leaves attribute ranges to the app: an out-of-range attribute is stored but read as none', async () => {
+    const pet = await freshPet('R1');
+    await uploadPet(pet, db, { extras: {} });
+    await setDoc(doc(collection(db, META_COLLECTION)), {
+      ...validMetadataFor(pet),
+      contentHash: pet.content_hash,
+      attributes: { ...validAttributes(), intelligence: 101 },
+    });
+    expect((await getSharedPet(pet.content_hash, db))?.attributes).toBeUndefined();
+  });
+
+  it('accepts 30 tags of 64 characters, and none', async () => {
+    await batchWrite(VALID_DOC_ID, { tags: Array.from({ length: 30 }, (_, n) => `${n}`.padEnd(64, 'x')) });
+    await batchWrite('b'.repeat(64), { tags: [] });
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 
   it('accepts a fully valid batched payload', async () => {
@@ -472,5 +507,137 @@ describe('firestore.rules — forbids mutations after create', () => {
     const pet = await freshPet('DG');
     await uploadPet(pet, db);
     await expectRejected(deleteDoc(doc(db, GENOME_COLLECTION, pet.content_hash)));
+  });
+});
+
+// A full horse look as the game logs it: all 54 parameters.
+const HORSE_PARAMS = Object.fromEntries(
+  'bay=57;coatcolorh=68;coatcolors=85;coatcolorv=34;coatsheen=100;dapple=54;deformityears=34;deformitylegs=40;facemarking=37;flaxen=46;glowcolorb=100;glowcolorh=49;glowcolors=96;hasdeformityear=34;hasdeformityleg=19;hasfeathering=1;hashorn=98;hasluscioushair=0;hasnomane=0;hasparticles=0;haspattern=100;hassabino=24;hasunnaturalcoat=28;horncolorh=100;horncolors=15;horncolorv=46;horntype=2;ismagical=0;legmarkinglocs=19;legmarkings=5678;particleslocation=3;particlestype=2;rand_calico=0;rand_face=0;rand_glow=0;rand_leg1=2;rand_leg2=3;rand_leg3=0;rand_leg4=2;rand_pat_blanket=2;rand_pat_calico=2;rand_pat_dapple=0;rand_pat_leopard=2;rand_pat_pinto=0;rand_sabino=1;scalebody=24;scaleears=47;scaleheadlength=63;scaleheadwidth=22;scalehorn=38;scalelegs=30;scalelegslength=11;scaleneck=28;scaletail=33'
+    .split(';')
+    .map((kv) => [kv.split('=')[0], Number(kv.split('=')[1])]),
+);
+const HORSE_LOOK = { species: 'horse' as const, breed: 'Kb', status: 'confirmed' as const, params: HORSE_PARAMS };
+const BEE_LOOK = {
+  species: 'beewasp' as const,
+  status: 'inferred' as const,
+  params: {
+    ...Object.fromEntries(BEE_LOOK_KEYS.map((k) => [k, 0])),
+    bodycolorh: 63,
+    bodycolors: 1.06,
+    bodycolorv: 1.0500000000000003,
+    scalelookup: -2,
+  },
+};
+
+describe('shared looks, mutations and parents', () => {
+  it('a first share carries them, and a fetch returns them', async () => {
+    const pet = await freshPet('X1');
+    const extras = {
+      appearance: HORSE_LOOK,
+      mutations: ['35B4', '24G1'],
+      father: 'Kb M 36 97 94 89 88 26 31 Ant',
+      mother: 'Kb F 36 87 99 98 75 28 30',
+    };
+    expect((await uploadPet(pet, db, { extras })).status).toBe('created');
+    const fetched = await getSharedPet(pet.content_hash, db);
+    expect(fetched?.appearance).toEqual(extras.appearance);
+    expect(fetched?.mutations).toEqual(['24G1', '35B4']);
+    expect(fetched?.father).toBe(extras.father);
+    expect(fetched?.mother).toBe(extras.mother);
+  });
+
+  it('a look recorded after sharing goes out as a correction; the same again is a no-op', async () => {
+    const pet = await freshPet('X2');
+    await uploadPet(pet, db, { extras: {} });
+    const extras = { appearance: BEE_LOOK };
+    expect((await uploadPet(pet, db, { extras })).status).toBe('created');
+    expect((await uploadPet(pet, db, { extras })).status).toBe('already-shared');
+    expect((await getSharedPet(pet.content_hash, db))?.appearance).toEqual(extras.appearance);
+  });
+
+  it('a later correction without the extras carries them forward', async () => {
+    const pet = await freshPet('X3');
+    await uploadPet(pet, db, { extras: { mutations: ['31H1'], father: 'Dad' } });
+    expect((await uploadPet({ ...pet, intelligence: 77 }, db, { extras: {} })).status).toBe('created');
+    const fetched = await getSharedPet(pet.content_hash, db);
+    expect(fetched?.attributes?.intelligence).toBe(77);
+    expect(fetched?.mutations).toEqual(['31H1']);
+    expect(fetched?.father).toBe('Dad');
+  });
+
+  it('an inferred look does not replace a confirmed one', async () => {
+    const pet = await freshPet('X4');
+    const confirmed = HORSE_LOOK;
+    await uploadPet(pet, db, { extras: { appearance: confirmed } });
+    const inferred = { ...HORSE_LOOK, status: 'inferred' as const, params: { ...HORSE_PARAMS, bay: 12 } };
+    expect((await uploadPet(pet, db, { extras: { appearance: inferred } })).status).toBe('already-shared');
+    expect((await getSharedPet(pet.content_hash, db))?.appearance).toEqual(confirmed);
+  });
+
+  it('an entry from an older app (no extras) does not hide earlier ones on read', async () => {
+    const pet = await freshPet('X5');
+    await uploadPet(pet, db, { extras: { mother: 'Mum' } });
+    // An older client's correction: plain metadata, no extras fields.
+    await setDoc(doc(collection(db, META_COLLECTION)), {
+      ...validMetadataFor(pet),
+      contentHash: pet.content_hash,
+    });
+    expect((await getSharedPet(pet.content_hash, db))?.mother).toBe('Mum');
+  });
+});
+
+const withoutBay = Object.fromEntries(Object.entries(HORSE_PARAMS).filter(([k]) => k !== 'bay'));
+
+describe('firestore.rules — look, mutations and parents on /pets', () => {
+  it('stays inside the rules budget: a correction with 30 tags, a full look, 64 mutations and both parents', async () => {
+    await batchWrite(VALID_DOC_ID);
+    await setDoc(doc(collection(db, META_COLLECTION)), {
+      ...validMetadata(),
+      contentHash: VALID_DOC_ID,
+      tags: Array.from({ length: 30 }, (_, n) => `${n}`.padEnd(64, 'x')),
+      appearance: HORSE_LOOK,
+      mutations: Array.from({ length: 64 }, () => '01A1'),
+      father: 'x'.repeat(100),
+      mother: 'y'.repeat(100),
+    });
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
+  });
+
+  it.each([
+    ['more than 64 mutations', { mutations: Array.from({ length: 65 }, () => '01A1') }],
+    ['mutations not a list', { mutations: '01A1' }],
+    ['a non-string mutation', { mutations: [1] }],
+    ['an over-long mutation', { mutations: ['01A1', 'x'.repeat(9)] }],
+    ['an over-long father', { father: 'x'.repeat(101) }],
+    ['a non-string mother', { mother: 7 }],
+  ])('rejects %s', async (_label, override) => {
+    await expectRejected(batchWrite(VALID_DOC_ID, override));
+  });
+});
+
+describe('firestore.rules — the look on /pets', () => {
+  it('accepts a full horse look and a full bee look', async () => {
+    await batchWrite(VALID_DOC_ID, { appearance: HORSE_LOOK });
+    await batchWrite('b'.repeat(64), { appearance: BEE_LOOK });
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
+  });
+
+  it.each([
+    ['an unknown parameter', { params: { ...HORSE_PARAMS, wings: 1 } }],
+    ['a missing parameter', { params: withoutBay }],
+    ['a bee parameter on a horse', { params: { ...withoutBay, bodycolorh: 1 } }],
+    ['a non-number parameter', { params: { ...HORSE_PARAMS, bay: '57' } }],
+    ['params not a map', { params: 'bay=1' }],
+    ['an unknown status', { status: 'guessed' }],
+    ['an unknown species', { species: 'dragon' }],
+    ['a horse look with an over-long breed', { breed: 'Kurbone' }],
+    ['a bee look with a breed', { ...BEE_LOOK, breed: 'Kb' }],
+    ['an extra field', { viewedAt: 1 }],
+  ])('rejects %s', async (_label, override) => {
+    await expectRejected(batchWrite(VALID_DOC_ID, { appearance: { ...HORSE_LOOK, ...override } }));
+  });
+
+  it('rejects a look that is not a map', async () => {
+    await expectRejected(batchWrite(VALID_DOC_ID, { appearance: 'breed=Kb;bay=1' }));
   });
 });

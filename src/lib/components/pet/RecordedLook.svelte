@@ -183,7 +183,7 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
           {#if sighting.ids.length > 1}
             seen {sighting.ids.length} times · last {when(sighting.lastSeen)}
           {:else}
-            {look.source === 'save' ? 'from a gene save' : 'seen on screen'} · {when(look.viewed_at)}
+            {look.source === 'save' ? 'from a gene save' : look.source === 'community' ? 'from the community' : 'seen on screen'} · {when(look.viewed_at)}
           {/if}
         </span>
         <span class="rl-actions">
@@ -211,6 +211,9 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
             <div class="rl-group">
               <div class="rl-group-head">
                 <span class="rl-group-title">Colour</span>
+                {#if look.species === 'horse'}
+                  <span class="rl-note">How these values become the colours seen in game is not known yet, so no swatches are shown.</span>
+                {:else}
                 <span class="rl-scale" title="The game's colour ranges are not known yet: pick the reading that matches the animal in game">
                   {#each COLOUR_SCALES as s (s.id)}
                     <button
@@ -220,12 +223,15 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
                     >{s.label}</button>
                   {/each}
                 </span>
+                {/if}
               </div>
               <div class="rl-colours">
                 {#each groups.colours as c (c.key)}
                   {@const swatch = colourSwatch(c.channels, scaleOf(look))}
                   <div class="rl-colour" title={c.key}>
-                    <span class="rl-swatch" class:none={!swatch} style:background={swatch}></span>
+                    {#if look.species !== 'horse'}
+                      <span class="rl-swatch" class:none={!swatch} style:background={swatch}></span>
+                    {/if}
                     <span class="rl-num-label">{c.label}</span>
                     {#each c.channels as [ch, v] (ch)}
                       <span class="rl-chan"><i>{ch}</i>{formatLookValue(v)}</span>
@@ -471,6 +477,11 @@ const NUMBER_GROUPS: { key: 'scales' | 'deformities' | 'random' | 'other'; title
     grid-template-columns: 16px 56px repeat(3, minmax(0, 1fr));
     gap: var(--space-xs);
     align-items: baseline;
+  }
+
+  .rl-note {
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .rl-swatch {

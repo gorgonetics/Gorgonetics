@@ -2,58 +2,38 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
 
-    // Validate that every element of `tags` (up to the 30-element cap) is a
-    // string no longer than 64 chars. Firestore CEL has no list comprehension
-    // so per-element checks must be unrolled by index; the cap is small enough
-    // for this to be tolerable.
+    // Every element of `tags` (at most 30) a string of at most 64 chars,
+    // in a few expressions rather than one clause per slot (the unrolled
+    // form spent most of the 1000-expression rule budget). The tags are
+    // joined with NUL: the pattern bounds each piece, and splitting the
+    // result back must give the very same list, which fails when an element
+    // is not a string (join() would write 42 as "42") or itself contains NUL.
     function isValidTagList(tags) {
       return tags is list
         && tags.size() <= 30
-        && (tags.size() < 1  || (tags[0]  is string && tags[0].size()  <= 64))
-        && (tags.size() < 2  || (tags[1]  is string && tags[1].size()  <= 64))
-        && (tags.size() < 3  || (tags[2]  is string && tags[2].size()  <= 64))
-        && (tags.size() < 4  || (tags[3]  is string && tags[3].size()  <= 64))
-        && (tags.size() < 5  || (tags[4]  is string && tags[4].size()  <= 64))
-        && (tags.size() < 6  || (tags[5]  is string && tags[5].size()  <= 64))
-        && (tags.size() < 7  || (tags[6]  is string && tags[6].size()  <= 64))
-        && (tags.size() < 8  || (tags[7]  is string && tags[7].size()  <= 64))
-        && (tags.size() < 9  || (tags[8]  is string && tags[8].size()  <= 64))
-        && (tags.size() < 10 || (tags[9]  is string && tags[9].size()  <= 64))
-        && (tags.size() < 11 || (tags[10] is string && tags[10].size() <= 64))
-        && (tags.size() < 12 || (tags[11] is string && tags[11].size() <= 64))
-        && (tags.size() < 13 || (tags[12] is string && tags[12].size() <= 64))
-        && (tags.size() < 14 || (tags[13] is string && tags[13].size() <= 64))
-        && (tags.size() < 15 || (tags[14] is string && tags[14].size() <= 64))
-        && (tags.size() < 16 || (tags[15] is string && tags[15].size() <= 64))
-        && (tags.size() < 17 || (tags[16] is string && tags[16].size() <= 64))
-        && (tags.size() < 18 || (tags[17] is string && tags[17].size() <= 64))
-        && (tags.size() < 19 || (tags[18] is string && tags[18].size() <= 64))
-        && (tags.size() < 20 || (tags[19] is string && tags[19].size() <= 64))
-        && (tags.size() < 21 || (tags[20] is string && tags[20].size() <= 64))
-        && (tags.size() < 22 || (tags[21] is string && tags[21].size() <= 64))
-        && (tags.size() < 23 || (tags[22] is string && tags[22].size() <= 64))
-        && (tags.size() < 24 || (tags[23] is string && tags[23].size() <= 64))
-        && (tags.size() < 25 || (tags[24] is string && tags[24].size() <= 64))
-        && (tags.size() < 26 || (tags[25] is string && tags[25].size() <= 64))
-        && (tags.size() < 27 || (tags[26] is string && tags[26].size() <= 64))
-        && (tags.size() < 28 || (tags[27] is string && tags[27].size() <= 64))
-        && (tags.size() < 29 || (tags[28] is string && tags[28].size() <= 64))
-        && (tags.size() < 30 || (tags[29] is string && tags[29].size() <= 64));
+        && (tags.size() == 0 || isValidJoinedTags(tags, tags.join('\u0000')));
     }
 
-    // Validate the nested `attributes` map: the eight attribute columns,
-    // each an integer in the 0–100 range published by the client (matching
-    // the in-app editor bound and the structured-name parser's own cap).
+    function isValidJoinedTags(tags, joined) {
+      return joined.matches('^[^\u0000]{0,64}(\u0000[^\u0000]{0,64})*$')
+        && joined.split('\u0000') == tags;
+    }
+
+    // The nested `attributes` map: the eight attribute columns, no other,
+    // each an integer. This bounds its size; the 0–100 range is the app's
+    // to check (readAttributes in shareService.ts drops an entry outside it).
     function isValidAttributes(a) {
       return a is map
-        && a.intelligence is int && a.intelligence >= 0 && a.intelligence <= 100
-        && a.toughness    is int && a.toughness    >= 0 && a.toughness    <= 100
-        && a.friendliness is int && a.friendliness >= 0 && a.friendliness <= 100
-        && a.ruggedness   is int && a.ruggedness   >= 0 && a.ruggedness   <= 100
-        && a.enthusiasm   is int && a.enthusiasm   >= 0 && a.enthusiasm   <= 100
-        && a.virility     is int && a.virility     >= 0 && a.virility     <= 100
-        && a.ferocity     is int && a.ferocity     >= 0 && a.ferocity     <= 100
-        && a.temperament  is int && a.temperament  >= 0 && a.temperament  <= 100;
+        && a.keys().hasOnly(['intelligence', 'toughness', 'friendliness', 'ruggedness',
+                             'enthusiasm', 'virility', 'ferocity', 'temperament'])
+        && a.intelligence is int
+        && a.toughness is int
+        && a.friendliness is int
+        && a.ruggedness is int
+        && a.enthusiasm is int
+        && a.virility is int
+        && a.ferocity is int
+        && a.temperament is int;
     }
 
     // Field-level validation shared by first-share and correction writes.
@@ -80,8 +60,133 @@ service cloud.firestore {
         && data.appVersion.size() <= 32
         && data.uploadedAt is timestamp
         && data.uploadedAt == request.time
-        && data.uploaderUid == null;
+        && data.uploaderUid == null
+        && isValidExtras(data);
     }
+
+    // What the game showed the uploader about the animal (design
+    // appearance-study-v1.md §4a), all optional. The checks bound their
+    // size; what each value means is the app's to check.
+    function isValidExtras(data) {
+      return (!('appearance' in data) || isValidLook(data.appearance))
+        && (!('mutations' in data) || isValidMutationList(data.mutations))
+        && (!('father' in data) || (data.father is string && data.father.size() <= 100))
+        && (!('mother' in data) || (data.mother is string && data.mother.size() <= 100));
+    }
+
+    // Gene ids (at most 64), each a string of at most 8 chars, checked the
+    // same way as tags (isValidTagList); the id format is the app's to check.
+    function isValidMutationList(genes) {
+      return genes is list
+        && genes.size() <= 64
+        && (genes.size() == 0 || isValidJoinedGenes(genes, genes.join('\u0000')));
+    }
+
+    function isValidJoinedGenes(genes, joined) {
+      return joined.matches('^[^\u0000]{0,8}(\u0000[^\u0000]{0,8})*$')
+        && joined.split('\u0000') == genes;
+    }
+
+    // { species, breed, status, params }: the look as logged by the game,
+    // one number per parameter. The rules bound its size: the known keys
+    // only (HORSE_LOOK_KEYS / BEE_LOOK_KEYS in src/lib/utils/shareExtras.ts,
+    // a unit test checks), each a number. Rules cannot type-check a whole
+    // map at once, so that is one check per key. What the values mean is
+    // the app's to check (cleanLook).
+    function isValidLook(a) {
+      return a is map
+        && a.keys().hasOnly(['species', 'breed', 'status', 'params'])
+        && a.status in ['confirmed', 'inferred']
+        && ((a.species == 'horse' && a.breed is string && a.breed.size() <= 4 && isHorseLook(a.params))
+          || (a.species == 'beewasp' && !('breed' in a) && isBeeLook(a.params)));
+    }
+
+    // The key list must equal HORSE_LOOK_KEYS (a unit test checks).
+    function isHorseLook(p) {
+      return p is map
+        && p.size() == 54
+        && p.keys().hasAll(['bay', 'coatcolorh', 'coatcolors', 'coatcolorv', 'coatsheen', 'dapple', 'deformityears', 'deformitylegs', 'facemarking', 'flaxen', 'glowcolorb', 'glowcolorh', 'glowcolors', 'hasdeformityear', 'hasdeformityleg', 'hasfeathering', 'hashorn', 'hasluscioushair', 'hasnomane', 'hasparticles', 'haspattern', 'hassabino', 'hasunnaturalcoat', 'horncolorh', 'horncolors', 'horncolorv', 'horntype', 'ismagical', 'legmarkinglocs', 'legmarkings', 'particleslocation', 'particlestype', 'rand_calico', 'rand_face', 'rand_glow', 'rand_leg1', 'rand_leg2', 'rand_leg3', 'rand_leg4', 'rand_pat_blanket', 'rand_pat_calico', 'rand_pat_dapple', 'rand_pat_leopard', 'rand_pat_pinto', 'rand_sabino', 'scalebody', 'scaleears', 'scaleheadlength', 'scaleheadwidth', 'scalehorn', 'scalelegs', 'scalelegslength', 'scaleneck', 'scaletail'])
+        && p.bay is number
+        && p.coatcolorh is number
+        && p.coatcolors is number
+        && p.coatcolorv is number
+        && p.coatsheen is number
+        && p.dapple is number
+        && p.deformityears is number
+        && p.deformitylegs is number
+        && p.facemarking is number
+        && p.flaxen is number
+        && p.glowcolorb is number
+        && p.glowcolorh is number
+        && p.glowcolors is number
+        && p.hasdeformityear is number
+        && p.hasdeformityleg is number
+        && p.hasfeathering is number
+        && p.hashorn is number
+        && p.hasluscioushair is number
+        && p.hasnomane is number
+        && p.hasparticles is number
+        && p.haspattern is number
+        && p.hassabino is number
+        && p.hasunnaturalcoat is number
+        && p.horncolorh is number
+        && p.horncolors is number
+        && p.horncolorv is number
+        && p.horntype is number
+        && p.ismagical is number
+        && p.legmarkinglocs is number
+        && p.legmarkings is number
+        && p.particleslocation is number
+        && p.particlestype is number
+        && p.rand_calico is number
+        && p.rand_face is number
+        && p.rand_glow is number
+        && p.rand_leg1 is number
+        && p.rand_leg2 is number
+        && p.rand_leg3 is number
+        && p.rand_leg4 is number
+        && p.rand_pat_blanket is number
+        && p.rand_pat_calico is number
+        && p.rand_pat_dapple is number
+        && p.rand_pat_leopard is number
+        && p.rand_pat_pinto is number
+        && p.rand_sabino is number
+        && p.scalebody is number
+        && p.scaleears is number
+        && p.scaleheadlength is number
+        && p.scaleheadwidth is number
+        && p.scalehorn is number
+        && p.scalelegs is number
+        && p.scalelegslength is number
+        && p.scaleneck is number
+        && p.scaletail is number;
+    }
+
+    // The key list must equal BEE_LOOK_KEYS (a unit test checks).
+    function isBeeLook(p) {
+      return p is map
+        && p.size() == 18
+        && p.keys().hasAll(['bodycolorh', 'bodycolors', 'bodycolorv', 'colorlookup_glow', 'deformitylookup_leftantenna', 'deformitylookup_leftleg', 'deformitylookup_rightantenna', 'deformitylookup_rightleg', 'particlelookup_mount', 'particlelookup_name', 'scalelookup', 'scalelookup_antenna', 'scalelookup_head', 'scalelookup_tail', 'scalelookup_wing', 'wingcolorh', 'wingcolors', 'wingcolorv'])
+        && p.bodycolorh is number
+        && p.bodycolors is number
+        && p.bodycolorv is number
+        && p.colorlookup_glow is number
+        && p.deformitylookup_leftantenna is number
+        && p.deformitylookup_leftleg is number
+        && p.deformitylookup_rightantenna is number
+        && p.deformitylookup_rightleg is number
+        && p.particlelookup_mount is number
+        && p.particlelookup_name is number
+        && p.scalelookup is number
+        && p.scalelookup_antenna is number
+        && p.scalelookup_head is number
+        && p.scalelookup_tail is number
+        && p.scalelookup_wing is number
+        && p.wingcolorh is number
+        && p.wingcolors is number
+        && p.wingcolorv is number;
+    }
+
 
     // A correction may not rewrite the identity of the pet it corrects —
     // only attributes/tags/notes (plus version stamps) are correction-
@@ -93,8 +198,8 @@ service cloud.firestore {
     // have no `let`, so the get() result is bound exactly once by passing
     // its data through a function argument. The two functions inline to a
     // single get() plus six equality checks (~20 evaluated expressions) —
-    // comfortably inside the 1000-expression budget that the unrolled
-    // isValidTagList already dominates (see the create rule below).
+    // comfortably inside the 1000-expression budget (see the create rule
+    // below).
     function identityMatchesFirstShare(data) {
       return identityEquals(data, get(/databases/$(db)/documents/pets/$(data.contentHash)).data);
     }
@@ -137,8 +242,8 @@ service cloud.firestore {
 
       // A single create rule spanning both shapes. Kept as ONE statement (not
       // two `allow create`s) so `isValidPetMeta`/`hasOnly` are evaluated once:
-      // Firestore caps a rule at 1000 evaluated expressions, and the unrolled
-      // `isValidTagList` makes a second evaluation blow the budget.
+      // Firestore caps a rule at 1000 evaluated expressions, and validating
+      // the metadata twice would waste half of it.
       //
       // `hasOnly([...base, 'contentHash'])` admits both shapes (contentHash
       // optional); the OR below is what actually distinguishes them:
@@ -151,7 +256,8 @@ service cloud.firestore {
                         'name', 'character', 'species', 'gender',
                         'breed', 'breeder', 'notes', 'tags', 'attributes',
                         'schemaVersion', 'appVersion',
-                        'uploadedAt', 'uploaderUid', 'contentHash'
+                        'uploadedAt', 'uploaderUid', 'contentHash',
+                        'appearance', 'mutations', 'father', 'mother'
                       ])
                  && (
                         (

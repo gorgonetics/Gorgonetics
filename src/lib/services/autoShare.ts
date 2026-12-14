@@ -16,7 +16,7 @@
  * were parsed from a structured name (Horse or BeeWasp); otherwise `petService`
  * stores all-50 defaults that the user must hand-edit. Auto-sharing those would
  * publish wrong data with no review, so auto-share only publishes pets whose
- * name parses structurally. Everything else (all BeeWasp, unstructured Horses)
+ * name parses structurally. Everything else (pets with unstructured names)
  * is held back for a manual, reviewed share. The catalogue is add-only, so a
  * user who later corrects a manually-shared pet's attributes re-shares to
  * append a superseding entry.
@@ -26,7 +26,7 @@ import { isPlaceholderConfig } from '#lib/firebase.js';
 import { pets } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
 import { parseStructuredPetName } from './nameParser.js';
-import { type BulkUploadSummary, uploadPets } from './shareService.js';
+import { type BulkUploadSummary, uploadPet, uploadPets } from './shareService.js';
 
 /** Settings key for the opt-in toggle. */
 export const AUTO_SHARE_ON_IMPORT = 'community.autoShareOnImport';
@@ -81,4 +81,39 @@ export function summarizeAutoShare(summary: BulkUploadSummary | null): string | 
   if (summary.alreadyShared > 0) parts.push(`${summary.alreadyShared} already shared`);
   if (summary.failed > 0) parts.push(`${summary.failed} failed to share`);
   return parts.length > 0 ? parts.join(', ') : null;
+}
+
+/** Shares started by stable reads, run one after another. */
+let readShareTail: Promise<unknown> = Promise.resolve();
+
+/**
+ * After a stable read, publish what was read (look, mutations, parents) for
+ * this pet, if auto-share is on. Unlike import, a read never makes a pet
+ * public: only a genome already in the catalogue gets a correction. A pet
+ * whose name doesn't parse structurally keeps the catalogue's attributes and
+ * tags, so its unreviewed local values are never published; only the extras
+ * change. Reads queue behind each other, so two quick reads of one pet
+ * can't both see the old entry and append the same correction twice.
+ * Never rejects.
+ */
+export function autoShareReadPet(petId: number): Promise<BulkUploadSummary | null> {
+  const run = readShareTail.then(() => shareReadPet(petId));
+  readShareTail = run;
+  return run;
+}
+
+async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
+  if (!autoShareEnabled()) return null;
+  const pet = get(pets).find((p) => p.id === petId);
+  if (!pet) return null;
+  const keepPublishedMetadata = parseStructuredPetName(pet.name, pet.species) === null;
+  try {
+    return await uploadPets([{ ...pet, notes: '' }], {
+      maxQuotaRetries: 5,
+      upload: (p, db) => uploadPet(p, db, { onlyIfShared: true, keepPublishedMetadata }),
+    });
+  } catch (err) {
+    console.warn('auto-share after a stable read failed:', err);
+    return null;
+  }
 }

@@ -463,6 +463,73 @@ describe('shareService.uploadPet — add-only corrections', () => {
   });
 });
 
+describe('shareService.uploadPet — options for unasked-for shares', () => {
+  it('onlyIfShared leaves a genome nobody shared unpublished', async () => {
+    const result = await uploadPet(makePet(), undefined, { onlyIfShared: true });
+    expect(result.status).toBe('not-shared');
+    expect(writeBatch).not.toHaveBeenCalled();
+    expect(setDoc).not.toHaveBeenCalled();
+  });
+
+  it('keepPublishedMetadata publishes the catalogue attributes and tags, with the new extras', async () => {
+    const published = { ...FIXTURE_ATTRS, intelligence: 77 };
+    getDocMock
+      .mockResolvedValueOnce(readSnap(matchingMeta({ attributes: published, tags: ['kept'] }), { id: RAW_TEXT_HASH }))
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet(), undefined, {
+      onlyIfShared: true,
+      keepPublishedMetadata: true,
+      extras: { mutations: ['35B4'] },
+    });
+    expect(result.status).toBe('created');
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.attributes).toEqual(published);
+    expect(payload.tags).toEqual(['kept']);
+    expect(payload.mutations).toEqual(['35B4']);
+  });
+
+  it('keepPublishedMetadata is a no-op when only local attributes differ', async () => {
+    getDocMock
+      .mockResolvedValueOnce(
+        readSnap(matchingMeta({ attributes: { ...FIXTURE_ATTRS, intelligence: 77 } }), { id: RAW_TEXT_HASH }),
+      )
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet(), undefined, { keepPublishedMetadata: true, extras: {} });
+    expect(result.status).toBe('already-shared');
+    expect(setDoc).not.toHaveBeenCalled();
+  });
+
+  it('keepPublishedMetadata leaves an entry with no published attributes alone', async () => {
+    getDocMock
+      .mockResolvedValueOnce(readSnap(matchingMeta({ attributes: undefined }), { id: RAW_TEXT_HASH }))
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet(), undefined, {
+      keepPublishedMetadata: true,
+      extras: { mutations: ['35B4'] },
+    });
+    expect(result.status).toBe('not-shared');
+    expect(setDoc).not.toHaveBeenCalled();
+  });
+
+  it('compares extras as the catalogue cleans them, so re-sharing them is a no-op', async () => {
+    // Over the cap, duplicated and unsorted locally; published already cleaned.
+    const genes = Array.from({ length: 70 }, (_, i) => `${String(10 + (i % 90)).padStart(2, '0')}A1`);
+    const local = { mutations: [...genes, genes[0]].reverse(), father: '  Sire  ' };
+    getDocMock
+      .mockResolvedValueOnce(
+        readSnap(matchingMeta({ mutations: [...genes].sort().slice(0, 64), father: 'Sire' }), { id: RAW_TEXT_HASH }),
+      )
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet(), undefined, { extras: local });
+    expect(result.status).toBe('already-shared');
+    expect(setDoc).not.toHaveBeenCalled();
+  });
+});
+
 describe('shareService.listPets', () => {
   it('asks for newest-first with the default page size, returns metadata-only pets + cursor', async () => {
     const lastSnap = {

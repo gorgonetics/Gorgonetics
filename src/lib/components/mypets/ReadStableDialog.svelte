@@ -66,6 +66,16 @@ async function readNow(): Promise<void> {
     entries = [entry, ...entries].slice(0, 30);
     await refreshObserved();
     await refreshMutations();
+    // With auto-share on, publish what was just read (look, mutations,
+    // parents) for this pet as a correction, but only if it is shared
+    // already: a read never makes a pet public. In the background; it never
+    // fails the read.
+    if (result.ok && result.read.pet) {
+      const petId = result.read.pet.id;
+      void import('#lib/services/autoShare.js')
+        .then((m) => m.autoShareReadPet(petId))
+        .catch((err) => console.warn('auto-share after a stable read failed:', err));
+    }
   } catch (err) {
     entries = [{ id, at: new Date(), error: String(err) }, ...entries];
   } finally {
