@@ -15,7 +15,7 @@ vi.mock('#lib/utils/environment.js', async (orig) => ({
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
 
-const { importFromScreen, loadMutations, readStable } = await import('#lib/services/stableReadService.js');
+const { applyChoice, importFromScreen, loadMutations, readStable } = await import('#lib/services/stableReadService.js');
 const { appState, pets } = await import('#lib/stores/pets.js');
 const { get } = await import('svelte/store');
 const { sha256Hex } = await import('#lib/utils/hash.js');
@@ -173,5 +173,50 @@ describe('Read stable: Genetics window', () => {
       kind: 'partial',
       problems: ['the gene grid could not be found in the Genetics window'],
     });
+  });
+
+  it('tells two animals named alike apart by their genes, not calling the grid covered', async () => {
+    // The female, added from the screen; the male has the same name but for its M.
+    invoke.mockResolvedValueOnce(genetics(48, []));
+    const first = await readStable([], { portrait: false });
+    const g = first.ok ? first.read.genetics : null;
+    if (g?.kind !== 'unmatched' || !g.importable) throw new Error('expected an importable read');
+    tauri = false;
+    await importFromScreen(g.importable, 'F 8B2 44I3 folder', 'Tester', 'Female');
+    await appState.loadPets();
+    const female = get(pets).find((p) => p.name === 'F 8B2 44I3 folder');
+    if (!female) throw new Error('expected the pet');
+    expect(female.gender).toBe('Female');
+    const male = { ...pet, id: 99, name: 'M 8B2 44I3 folder', content_hash: 'hash-m' } as Pet;
+
+    // A title that lost its F and read I as 1 fits both by name.
+    tauri = true;
+    invoke.mockResolvedValueOnce({
+      ...genetics(48, ['03C2']),
+      genetics: { ...genetics(48, ['03C2']).genetics, name: '8B2 4413 folder' },
+    });
+    const result = await readStable([male, female], { portrait: false });
+    expect(result.ok && result.read.genetics).toMatchObject({ kind: 'stored', mutated: ['03C2'] });
+    expect(result.ok && result.read.pet?.id).toBe(female.id);
+  });
+
+  it('asks which animal it is when several fit, then finishes the read for the one picked', async () => {
+    const a = { ...pet, id: 21, name: 'Roach', species: 'dragon', content_hash: 'hash-a', stabled: false } as Pet;
+    const b = { ...a, id: 22, content_hash: 'hash-b' } as Pet;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: 'Roach', x: 120, y: 10, w: 60, h: 15 },
+      ],
+      portrait: null,
+      genetics: null,
+    });
+    const result = await readStable([a, b], { portrait: false });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.read.pet).toBeNull();
+    expect(result.read.choices.map((p) => p.id)).toEqual([21, 22]);
+    const done = await applyChoice(result.read, b, { portrait: false });
+    expect(done.pet?.id).toBe(22);
+    expect(done.choices).toEqual([]);
   });
 });

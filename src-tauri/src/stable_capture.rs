@@ -30,6 +30,9 @@ pub struct StablePanel {
     pub portrait: Option<String>,
     /// The Genetics window, when it is open beside the panel.
     pub genetics: Option<GeneticsRead>,
+    /// "male" or "female", from the symbol on the Husbandry row, when its
+    /// shape could be told (see `panel_gender`).
+    pub gender: Option<&'static str>,
 }
 
 #[derive(Serialize, Debug)]
@@ -65,7 +68,7 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
         .cloned();
     let Some(label) = label else {
         return match genetics {
-            Some(g) => Ok(StablePanel { lines: Vec::new(), portrait: None, genetics: Some(g) }),
+            Some(g) => Ok(StablePanel { lines: Vec::new(), portrait: None, genetics: Some(g), gender: None }),
             None => Err("No stable panel found. Open an animal in the stable (View Stable) and try again.".into()),
         };
     };
@@ -83,6 +86,7 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
     let panel = imageops::crop_imm(frame, x0, y0, x1 - x0, y1 - y0).to_image();
     let mut lines = ocr(&panel)?;
     recover_lone_values(&panel, &mut lines);
+    let gender = panel_gender(&panel, &lines);
 
     let portrait = match find_portrait(frame, &label) {
         Some((px, py, pw, ph)) => {
@@ -96,7 +100,98 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
         }
         None => None,
     };
-    Ok(StablePanel { lines, portrait, genetics })
+    Ok(StablePanel { lines, portrait, genetics, gender })
+}
+
+/// A strongly coloured pixel: the gender symbol, not the panel's white and
+/// grey text or its dark brown background.
+fn is_vivid(p: &xcap::image::Rgba<u8>) -> bool {
+    let (mx, mn) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+    mx >= 100 && mx - mn >= 80
+}
+
+/// The animal's gender from the symbol the panel draws on its Husbandry
+/// row, before the text (a green ♀ on a female). Told by shape, not colour:
+/// ♀ is a ring over a cross, taller than wide, with a thin stem at the
+/// bottom middle; ♂ is a ring at the bottom left with an arrow out to the
+/// top right, so its top-left corner is empty. Only the female's symbol has
+/// been seen on real captures; the male test shape is drawn to the usual ♂.
+/// None when there is no such row, no coloured shape, or neither fits.
+pub fn panel_gender(panel: &RgbaImage, lines: &[TextLine]) -> Option<&'static str> {
+    let label = lines.iter().find(|l| {
+        let t: String = l.text.to_lowercase().chars().filter(|c| c.is_ascii_alphabetic()).collect();
+        t.starts_with("husb") || t.contains("usbandry")
+    })?;
+    let unit = label.h.max(8.0);
+    let x0 = (label.x + label.w).max(0.0) as u32;
+    let x1 = ((label.x + label.w + unit * 8.0) as u32).min(panel.width());
+    let y0 = (label.y - unit).max(0.0) as u32;
+    let y1 = ((label.y + unit * 2.0) as u32).min(panel.height());
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    // The largest 8-connected patch of vivid pixels.
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut seen = vec![false; (w * h) as usize];
+    let mut best: Vec<(u32, u32)> = Vec::new();
+    for sy in 0..h {
+        for sx in 0..w {
+            let i = (sy * w + sx) as usize;
+            if seen[i] || !is_vivid(panel.get_pixel(x0 + sx, y0 + sy)) {
+                continue;
+            }
+            seen[i] = true;
+            let mut stack = vec![(sx, sy)];
+            let mut patch = Vec::new();
+            while let Some((x, y)) = stack.pop() {
+                patch.push((x, y));
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                            continue;
+                        }
+                        let j = (ny as u32 * w + nx as u32) as usize;
+                        if !seen[j] && is_vivid(panel.get_pixel(x0 + nx as u32, y0 + ny as u32)) {
+                            seen[j] = true;
+                            stack.push((nx as u32, ny as u32));
+                        }
+                    }
+                }
+            }
+            if patch.len() > best.len() {
+                best = patch;
+            }
+        }
+    }
+    let (bx0, bx1) = (best.iter().map(|p| p.0).min()?, best.iter().map(|p| p.0).max()? + 1);
+    let (by0, by1) = (best.iter().map(|p| p.1).min()?, best.iter().map(|p| p.1).max()? + 1);
+    let (bw, bh) = ((bx1 - bx0) as f32, (by1 - by0) as f32);
+    // Big enough to be a symbol the size of the text, not a stray pixel.
+    if bh < unit * 0.6 || bw < 4.0 || best.len() < 12 {
+        return None;
+    }
+    // Each row's leftmost and rightmost pixel, as shares of the width.
+    let rows: Vec<(f32, f32)> = (by0..by1)
+        .filter_map(|y| {
+            let xs = best.iter().filter(|p| p.1 == y).map(|p| p.0);
+            let (l, r) = xs.fold((u32::MAX, 0), |(l, r), x| (l.min(x), r.max(x + 1)));
+            (l < r).then(|| ((l - bx0) as f32 / bw, (r - bx0) as f32 / bw))
+        })
+        .collect();
+    let (first, last) = (*rows.first()?, *rows.last()?);
+    let mid = |r: (f32, f32)| (r.0 + r.1) / 2.0;
+    let aspect = bh / bw;
+    // ♀: a ring as wide as the symbol, and the stem ending narrow, in the middle.
+    let top_half_wide = rows[..rows.len() / 2].iter().any(|r| r.1 - r.0 >= 0.75);
+    if aspect >= 1.2 && top_half_wide && last.1 - last.0 <= 0.45 && (0.3..=0.7).contains(&mid(last)) {
+        return Some("female");
+    }
+    // ♂: the arrow's tip alone at the top right, the ring's bottom left of the middle.
+    if (0.75..=1.33).contains(&aspect) && first.0 >= 0.5 && mid(last) < 0.55 {
+        return Some("male");
+    }
+    None
 }
 
 /// Move a capture into a pet's image folder; returns its new file name.
@@ -852,6 +947,86 @@ mod tests {
         RgbaImage::from_fn(w, h, |x, y| {
             if x >= x0 && x < x0 + w / 3 && y > h / 4 && y < h * 3 / 4 { Rgba([200, 150, 90, 255]) } else { Rgba([10, 10, 10, 255]) }
         })
+    }
+
+    /// The ♀ from a real capture (1 = green), and a ♂ drawn the usual way.
+    const FEMALE: [&str; 19] = [
+        "...#######...",
+        "..#########..",
+        ".####....###.",
+        ".##.......###",
+        "###........##",
+        "##.........##",
+        "##.........##",
+        "###........##",
+        "###.......###",
+        ".###......##.",
+        ".#####..####.",
+        "...########..",
+        ".....####....",
+        ".....###.....",
+        "...########..",
+        "...########..",
+        "...########..",
+        ".....###.....",
+        ".....###.....",
+    ];
+
+    fn male_symbol(size: u32) -> Vec<(u32, u32)> {
+        let s = size as f32;
+        let (cx, cy, r) = (s * 0.38, s * 0.62, s * 0.3);
+        let mut px = Vec::new();
+        for y in 0..size {
+            for x in 0..size {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+                let ring = (d - r).abs() < s * 0.07;
+                // The shaft from the ring to the top-right corner, and the arrowhead's two sides.
+                let shaft = fx > cx + r * 0.6 && fy < cy - r * 0.6 && ((fx - cx) - (cy - fy)).abs() < s * 0.1;
+                let head = (fy < s * 0.12 && fx > s * 0.6) || (fx > s * 0.88 && fy < s * 0.4);
+                if ring || shaft || head {
+                    px.push((x, y));
+                }
+            }
+        }
+        px
+    }
+
+    fn husbandry_row(symbol: &[(u32, u32)]) -> (RgbaImage, Vec<TextLine>) {
+        let mut img = RgbaImage::from_pixel(400, 60, Rgba([33, 28, 27, 255]));
+        for &(x, y) in symbol {
+            img.put_pixel(130 + x, 15 + y, Rgba([0, 255, 0, 255]));
+        }
+        // White text after the symbol does not count.
+        for x in 160..300 {
+            for y in 20..30 {
+                if x % 3 == 0 {
+                    img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+        let lines = vec![
+            TextLine { text: "Husbandry:".into(), x: 10.0, y: 18.0, w: 110.0, h: 16.0 },
+            TextLine { text: "Horse - Pregnant!".into(), x: 160.0, y: 15.0, w: 200.0, h: 16.0 },
+        ];
+        (img, lines)
+    }
+
+    #[test]
+    fn tells_the_gender_symbol_by_its_shape() {
+        let female: Vec<(u32, u32)> = FEMALE
+            .iter()
+            .enumerate()
+            .flat_map(|(y, row)| row.chars().enumerate().filter(|(_, c)| *c == '#').map(move |(x, _)| (x as u32, y as u32)))
+            .collect();
+        let (img, lines) = husbandry_row(&female);
+        assert_eq!(panel_gender(&img, &lines), Some("female"));
+        let (img, lines) = husbandry_row(&male_symbol(18));
+        assert_eq!(panel_gender(&img, &lines), Some("male"));
+        let (img, lines) = husbandry_row(&[]);
+        assert_eq!(panel_gender(&img, &lines), None);
+        let (img, _) = husbandry_row(&female);
+        assert_eq!(panel_gender(&img, &[]), None);
     }
 
     #[test]
