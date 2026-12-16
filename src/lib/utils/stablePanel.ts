@@ -1,4 +1,5 @@
 import { HORSE_BREEDS } from '#lib/types/index.js';
+import { type OcrStep, ocrSlips, stepsAfter } from './ocrScore.js';
 /**
  * Turn OCR lines from the game's stable panel into fields (design
  * `appearance-study-v1.md` §1c). The panel is a column of labels ("Name:",
@@ -17,6 +18,17 @@ export interface PanelLine {
   y: number;
   w: number;
   h: number;
+  /** What the OCR model saw along the line (see `ocrScore.ts`), on lines that can hold a name. */
+  steps?: OcrStep[];
+}
+
+/**
+ * A name as read off screen: the text OCR settled on and, when the desktop
+ * app sent them, the model's steps, to score each pet's name against.
+ */
+export interface NameRead {
+  text: string;
+  steps?: OcrStep[] | null;
 }
 
 export interface PanelAttribute {
@@ -34,6 +46,8 @@ export interface StablePanelFields {
   husbandry: string | null;
   /** Keyed by the app's attribute names (lower case). */
   attributes: Record<string, PanelAttribute>;
+  /** The OCR model's steps for the name and the parents, when sent (see `NameRead`). */
+  steps?: { name: OcrStep[] | null; father: OcrStep[] | null; mother: OcrStep[] | null };
 }
 
 const FIELD_LABELS = [
@@ -159,16 +173,23 @@ export function parseStablePanel(lines: readonly PanelLine[]): StablePanelFields
   }
 
   const raw = new Map<string, string>();
+  const rawSteps = new Map<string, OcrStep[] | null>();
   for (const { label, rest, line } of labels) {
     let text = rest;
+    // A value read on the label's own line: its steps start after the colon.
+    let steps = text && line.steps ? stepsAfter(line.steps, ':') : null;
     if (!text) {
       const mid = line.y + line.h / 2;
       const value = values
         .filter((v) => v.x > line.x + line.w && Math.abs(v.y + v.h / 2 - mid) < Math.max(line.h, v.h) * 0.6)
         .sort((a, b) => a.x - b.x)[0];
       text = value?.text.trim() ?? '';
+      steps = value?.steps ?? null;
     }
-    if (text && !raw.has(label)) raw.set(label, text);
+    if (text && !raw.has(label)) {
+      raw.set(label, text);
+      rawSteps.set(label, steps);
+    }
   }
 
   const attributes: Record<string, PanelAttribute> = {};
@@ -190,6 +211,11 @@ export function parseStablePanel(lines: readonly PanelLine[]): StablePanelFields
     breeder: field('breeder'),
     husbandry: field('husbandry'),
     attributes,
+    steps: {
+      name: rawSteps.get('name') ?? null,
+      father: rawSteps.get('father') ?? null,
+      mother: rawSteps.get('mother') ?? null,
+    },
   };
 }
 
@@ -284,25 +310,45 @@ export interface MatchablePet {
 
 export type Identification<T> = { kind: 'match'; pet: T } | { kind: 'choose'; pets: T[] } | { kind: 'none' };
 
+/**
+ * Slips between a name read and a pet's name. With the model's steps, how
+ * likely the pixels make the pet's name (`ocrSlips`): this tells "5int"
+ * from "Sint" and "F …" from "M …" by what is on screen. Without them,
+ * the edit distance with look-alikes folded. Infinity past the slips allowed.
+ */
+function readSlips(read: NameRead, petName: string): number {
+  const allowed = allowedSlips(read.text);
+  const d = nameDistance(read.text, petName);
+  if (!read.steps?.length) return d <= allowed ? d : Number.POSITIVE_INFINITY;
+  // Only names near the text are scored (scoring is the slow part): a few
+  // slips more than allowed, as the steps can rescue what the text missed.
+  if (d > allowed + 3) return Number.POSITIVE_INFINITY;
+  const s = ocrSlips(petName, read.steps);
+  return s <= allowed ? s : Number.POSITIVE_INFINITY;
+}
+
+const asRead = (n: string | NameRead): NameRead => (typeof n === 'string' ? { text: n } : n);
+
 /** Pets whose names are within OCR's slips of any of `names`, with how close (the closest name counts). */
 export function nameCandidates<T extends MatchablePet>(
-  names: readonly string[],
+  names: readonly (string | NameRead)[],
   pets: readonly T[],
 ): { pet: T; d: number }[] {
-  const keys = names.filter((n) => n.trim());
-  if (keys.length === 0) return [];
+  const reads = names.map(asRead).filter((n) => n.text.trim());
+  if (reads.length === 0) return [];
   return pets
-    .map((pet) => {
-      const d = Math.min(
-        ...keys.map((n) => {
-          const d = nameDistance(n, pet.name ?? '');
-          return d <= allowedSlips(n) ? d : Number.POSITIVE_INFINITY;
-        }),
-      );
-      return { pet, d };
-    })
+    .map((pet) => ({ pet, d: Math.min(...reads.map((r) => readSlips(r, pet.name ?? ''))) }))
     .filter((c) => Number.isFinite(c.d));
 }
+
+/**
+ * Names closer than this many slips (with the rest of the read equal)
+ * count as level, and the user picks. Name slips scored from the model's
+ * steps are fractional; two names it cannot tell apart (spaces placed
+ * differently, "24 6 5" and "24 65") score the same, and a close call
+ * (S at 0.55 against 5 at 0.44) lands within it.
+ */
+const LEVEL_SLIPS = 0.3;
 
 function sameName(a: string, b: string): boolean {
   return nameDistance(a, b) <= 1;
@@ -310,7 +356,9 @@ function sameName(a: string, b: string): boolean {
 
 /**
  * Which pet a read is. Names first, OCR's look-alikes folded (5/S, 1/I/l,
- * 0/O) and a slip or two allowed; then what else the read shows:
+ * 0/O) and a slip or two allowed, or, when the read carries the OCR
+ * model's steps, each name scored against what the model saw (`readSlips`);
+ * then what else the read shows:
  *
  * - ruled out: a gender, breed or gene grid that is not the pet's;
  * - for: the gene grid on screen (decides on its own), parents and
@@ -323,7 +371,7 @@ function sameName(a: string, b: string): boolean {
  * stabled animal.
  */
 export function identifyPet<T extends MatchablePet>(
-  names: readonly string[],
+  names: readonly (string | NameRead)[],
   pets: readonly T[],
   evidence: ReadEvidence = {},
   facts: (pet: T) => PetFacts = () => ({}),
@@ -362,7 +410,8 @@ export function identifyPet<T extends MatchablePet>(
   if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet };
   if (scored.length === 0) return { kind: 'none' };
   const best = Math.min(...scored.map((c) => c.score));
-  const level = scored.filter((c) => c.score === best).map((c) => c.pet);
+  // A slip weighs 3 in the score (see `score` above).
+  const level = scored.filter((c) => c.score <= best + 3 * LEVEL_SLIPS).map((c) => c.pet);
   if (level.length === 1) return { kind: 'match', pet: level[0] };
   const stabled = level.filter((p) => p.stabled);
   if (stabled.length === 1) return { kind: 'match', pet: stabled[0] };
@@ -370,7 +419,7 @@ export function identifyPet<T extends MatchablePet>(
 }
 
 /** The one pet `ocrName` names, or null when none or several do (a parent named on the panel). */
-export function matchPetName<T extends MatchablePet>(ocrName: string, candidates: readonly T[]): T | null {
+export function matchPetName<T extends MatchablePet>(ocrName: string | NameRead, candidates: readonly T[]): T | null {
   const id = identifyPet([ocrName], candidates);
   return id.kind === 'match' ? id.pet : null;
 }

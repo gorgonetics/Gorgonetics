@@ -12,13 +12,22 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use xcap::image::{imageops, RgbaImage};
 
-#[derive(Serialize, Clone, Debug)]
+/// One time step of the recognition model's output: its likeliest labels,
+/// most likely first, each with its log-probability. "" is CTC's blank.
+pub type Step = Vec<(String, f32)>;
+
+#[derive(Serialize, Clone, Debug, Default)]
 pub struct TextLine {
     pub text: String,
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// What the model saw, step by step (see `line_steps`), for lines that
+    /// can hold a name: lets the app score each pet's name against the
+    /// pixels instead of the one string the model settled on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<Step>>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +48,9 @@ pub struct StablePanel {
 pub struct GeneticsRead {
     /// The name in the window title ("Genetics for: <name>").
     pub name: String,
+    /// The model's steps for the name alone (the "Genetics for:" before it cut off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_steps: Option<Vec<Step>>,
     /// Genes drawn in red, as `35B4`: row, column letter, position.
     pub mutated: Vec<String>,
     /// Grid rows and symbols found, to judge a partial read.
@@ -84,7 +96,7 @@ pub fn read_panel(frame: &RgbaImage, captures: &Path) -> Result<StablePanel, Str
     let x1 = ((label.x + unit * 46.0) as u32).min(frame.width());
     let y1 = ((label.y + unit * 44.0) as u32).min(frame.height());
     let panel = imageops::crop_imm(frame, x0, y0, x1 - x0, y1 - y0).to_image();
-    let mut lines = ocr(&panel)?;
+    let mut lines = ocr_with_steps(&panel, panel_name_lines)?;
     recover_lone_values(&panel, &mut lines);
     let gender = panel_gender(&panel, &lines);
 
@@ -352,7 +364,14 @@ fn recover_lone_values(panel: &RgbaImage, lines: &mut Vec<TextLine>) {
             let half = digits.len() / 2;
             // Two copies of one value: both halves must agree.
             if digits.len() % 2 == 0 && half > 0 && digits[..half] == digits[half..] {
-                found.push(TextLine { text: digits[..half].to_string(), x: x0 as f32, y: label.y, w: w as f32, h: label.h });
+                found.push(TextLine {
+                    text: digits[..half].to_string(),
+                    x: x0 as f32,
+                    y: label.y,
+                    w: w as f32,
+                    h: label.h,
+                    steps: None,
+                });
             }
         }
     }
@@ -520,7 +539,7 @@ fn engine() -> Result<&'static ocrs::OcrEngine, String> {
             let load = |bytes: &'static [u8]| rten::Model::load_static_slice(bytes).map_err(|e| e.to_string());
             ocrs::OcrEngine::new(ocrs::OcrEngineParams {
                 detection_model: Some(load(include_bytes!("../resources/ocr/text-detection.onnx"))?),
-                recognition_model: Some(load(include_bytes!("../resources/ocr/text-recognition.onnx"))?),
+                recognition_model: Some(load(RECOGNITION_MODEL)?),
                 ..Default::default()
             })
             .map_err(|e| e.to_string())
@@ -556,21 +575,158 @@ fn segments(engine: &ocrs::OcrEngine, input: &ocrs::OcrInput) -> Result<Vec<Rect
     Ok(out)
 }
 
-fn recognise(engine: &ocrs::OcrEngine, input: &ocrs::OcrInput, lines: &[Rects]) -> Result<Vec<TextLine>, String> {
+/// The recognition model's labels: label `i + 1` is the `i`th character
+/// here, 0 is CTC's blank. ocrs's default alphabet, which its published
+/// model was trained with. ocrs writes the euro sign as "E" (the label
+/// before "A"); here it is "€", so that label never counts as a real E.
+const ALPHABET: &str = " 0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~€ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// The recognition model, embedded once: both the engine and
+/// `recognition_model` load it from these bytes.
+static RECOGNITION_MODEL: &[u8] = include_bytes!("../resources/ocr/text-recognition.onnx");
+
+/// Labels kept per step. A name's character is nearly always among the
+/// model's top few; the rest share what probability is left.
+const TOP_K: usize = 6;
+
+/// The recognition model on its own, to read its raw output: ocrs decodes it
+/// to one string and keeps nothing else. Same embedded bytes as the engine's.
+fn recognition_model() -> Result<&'static rten::Model, String> {
+    static MODEL: std::sync::OnceLock<Result<rten::Model, String>> = std::sync::OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            rten::Model::load_static_slice(RECOGNITION_MODEL).map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| format!("OCR unavailable: {e}"))
+}
+
+/// What the recognition model sees along a line: for each time step (a few
+/// pixels of the line, left to right), its likeliest labels with their
+/// log-probabilities. The line image is prepared exactly as ocrs prepares
+/// it, and padded the same way, so the output is what ocrs decoded.
+fn line_steps(engine: &ocrs::OcrEngine, input: &ocrs::OcrInput, rects: &Rects) -> Result<Vec<Step>, String> {
+    use rten_tensor::prelude::*;
+    use rten_tensor::NdTensor;
+    let line = engine.prepare_recognition_input(input, rects).map_err(|e| e.to_string())?;
+    let [h, w] = line.shape();
+    // ocrs pads each batch to a multiple of 50 with black (-0.5).
+    let padded = w.next_multiple_of(50);
+    let mut batch = NdTensor::<f32, 4>::full([1, 1, h, padded], -0.5);
+    batch.slice_mut((0, 0, .., ..w)).copy_from(&line);
+    let out: NdTensor<f32, 3> = recognition_model()?
+        .run_one(batch.into(), None)
+        .map_err(|e| e.to_string())?
+        .try_into()
+        .map_err(|e: rten::TryFromValueError| e.to_string())?;
+    // [seq, batch, label] log-probabilities. Steps past the line's own
+    // width read the padding: drop them.
+    let [seq, _, labels] = out.shape();
+    let used = (w * seq).div_ceil(padded).min(seq);
+    let alphabet: Vec<char> = ALPHABET.chars().collect();
+    let label = |c: usize| if c == 0 { String::new() } else { alphabet.get(c - 1).map(|ch| ch.to_string()).unwrap_or_default() };
+    Ok((0..used)
+        .map(|t| {
+            let mut row: Vec<(usize, f32)> = (0..labels).map(|c| (c, out[[t, 0, c]])).collect();
+            row.sort_by(|a, b| b.1.total_cmp(&a.1));
+            row.truncate(TOP_K);
+            row.into_iter().map(|(c, lp)| (label(c), lp)).collect()
+        })
+        .collect())
+}
+
+/// Steps after the first letter or digit that follows `marker` in what the
+/// steps spell (case ignored): the name alone, from a line that starts with
+/// a label ("Genetics for: <name>"). None when the marker is not there.
+pub fn steps_after(steps: &[Step], marker: &str) -> Option<Vec<Step>> {
+    // CTC's greedy reading, with the step each character comes from.
+    let mut spelt: Vec<(char, usize)> = Vec::new();
+    let mut prev = "";
+    for (t, s) in steps.iter().enumerate() {
+        let top = s.first().map_or("", |l| l.0.as_str());
+        if top != prev {
+            if let Some(c) = top.chars().next() {
+                spelt.push((c, t));
+            }
+        }
+        prev = top;
+    }
+    // Matched by character, not byte: "€" is one label but three bytes.
+    let text: Vec<char> = spelt.iter().map(|(c, _)| c.to_ascii_lowercase()).collect();
+    let marker: Vec<char> = marker.to_ascii_lowercase().chars().collect();
+    let at = text.windows(marker.len()).position(|w| w == marker.as_slice())? + marker.len();
+    let j = at + spelt[at..].iter().position(|(c, _)| c.is_alphanumeric())?;
+    // Start just after the character before it (all its steps: a wide ":"
+    // can span two or three), keeping the blanks that lead into the name.
+    let top = |t: usize| steps[t].first().map_or("", |l| l.0.as_str());
+    let start = if j == 0 {
+        0
+    } else {
+        let (prev, mut t) = (spelt[j - 1].1, spelt[j - 1].1 + 1);
+        while t < spelt[j].1 && top(t) == top(prev) {
+            t += 1;
+        }
+        t
+    };
+    Some(steps[start..].to_vec())
+}
+
+/// Which lines get the model's steps, given all the lines read.
+type StepsFor = fn(&[TextLine]) -> Vec<bool>;
+
+/// On the stable panel, the lines that hold a pet's name: the values of
+/// Name, Father and Mother (and the label's own line, which OCR sometimes
+/// reads with the value). Running the model again costs about 25 ms a line,
+/// so the rest of the panel goes without.
+fn panel_name_lines(lines: &[TextLine]) -> Vec<bool> {
+    let is_label = |l: &TextLine| {
+        let t: String = l.text.to_lowercase().chars().filter(|c| c.is_ascii_alphabetic()).collect();
+        ["name", "father", "mother"].iter().any(|w| t.starts_with(w))
+    };
+    let labels: Vec<&TextLine> = lines.iter().filter(|l| is_label(l)).collect();
+    lines
+        .iter()
+        .map(|l| {
+            let value_inline = l.text.split_once(':').is_some_and(|(_, v)| v.chars().any(|c| c.is_alphanumeric()));
+            (is_label(l) && value_inline)
+                || labels.iter().any(|lab| {
+                    let mid = |x: &TextLine| x.y + x.h / 2.0;
+                    l.x > lab.x + lab.w && (mid(l) - mid(lab)).abs() < lab.h.max(l.h) * 0.6
+                })
+        })
+        .collect()
+}
+
+fn recognise(
+    engine: &ocrs::OcrEngine,
+    input: &ocrs::OcrInput,
+    lines: &[Rects],
+    steps_for: Option<StepsFor>,
+) -> Result<Vec<TextLine>, String> {
     use ocrs::TextItem;
     let texts = engine.recognize_text(input, lines).map_err(|e| e.to_string())?;
-    Ok(texts
+    let (mut out, rects): (Vec<TextLine>, Vec<&Rects>) = texts
         .into_iter()
-        .flatten()
-        .filter_map(|line| {
+        .zip(lines)
+        .filter_map(|(line, rects)| {
+            let line = line?;
             let text = line.to_string().trim().to_string();
             if text.is_empty() {
                 return None;
             }
             let r = line.bounding_rect();
-            Some(TextLine { text, x: r.left() as f32, y: r.top() as f32, w: r.width() as f32, h: r.height() as f32 })
+            let l = TextLine { text, x: r.left() as f32, y: r.top() as f32, w: r.width() as f32, h: r.height() as f32, steps: None };
+            Some((l, rects))
         })
-        .collect())
+        .unzip();
+    if let Some(pick) = steps_for {
+        for (i, wanted) in pick(&out).into_iter().enumerate() {
+            if wanted {
+                out[i].steps = line_steps(engine, input, rects[i]).ok();
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn prepare(img: &RgbaImage) -> Result<(&'static ocrs::OcrEngine, ocrs::OcrInput), String> {
@@ -585,7 +741,14 @@ fn prepare(img: &RgbaImage) -> Result<(&'static ocrs::OcrEngine, ocrs::OcrInput)
 pub fn ocr(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
     let (engine, input) = prepare(img)?;
     let lines = segments(engine, &input)?;
-    recognise(engine, &input, &lines)
+    recognise(engine, &input, &lines, None)
+}
+
+/// As `ocr`, with the model's steps on the lines `steps_for` picks.
+fn ocr_with_steps(img: &RgbaImage, steps_for: StepsFor) -> Result<Vec<TextLine>, String> {
+    let (engine, input) = prepare(img)?;
+    let lines = segments(engine, &input)?;
+    recognise(engine, &input, &lines, Some(steps_for))
 }
 
 /// Only the first word of each line, read on its own: enough to find the
@@ -621,7 +784,7 @@ pub fn first_words(img: &RgbaImage) -> Result<Vec<TextLine>, String> {
         .filter(dark_behind)
         .map(|w| vec![w])
         .collect();
-    recognise(engine, &input, &firsts)
+    recognise(engine, &input, &firsts, None)
 }
 
 /// A grid cell where a symbol blob was found, before its letter is read.
@@ -678,9 +841,13 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
     let th = ((unit * 2.0) as u32).min(frame.height().saturating_sub(ty));
     let bar = imageops::crop_imm(frame, tx, ty, tw, th).to_image();
     let bar = imageops::resize(&bar, tw * 2, th * 2, imageops::FilterType::CatmullRom);
-    let mut text: Vec<TextLine> = ocr(&bar).ok()?;
+    let mut text: Vec<TextLine> = ocr_with_steps(&bar, |lines| vec![true; lines.len()]).ok()?;
     text.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
     let joined = text.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+    // The title's steps, left to right (OCR may split it into pieces), from
+    // just after "for".
+    let all_steps: Vec<Step> = text.iter().flat_map(|l| l.steps.clone().unwrap_or_default()).collect();
+    let name_steps = steps_after(&all_steps, "for");
     // ASCII lower-casing keeps every byte where it is, so the index found
     // is valid in `joined` (full lower-casing can change byte lengths).
     let after = joined.to_ascii_lowercase().find("for").map(|i| &joined[i + 3..])?;
@@ -690,14 +857,17 @@ fn read_genetics(frame: &RgbaImage, full: &[TextLine]) -> Option<GeneticsRead> {
     }
     // The window is there; a grid that cannot be made out (covered, off
     // screen) still reports the window, with no rows, so the app can say so.
-    Some(read_grid(frame, title, unit, name.clone()).unwrap_or(GeneticsRead {
+    let mut read = read_grid(frame, title, unit, name.clone()).unwrap_or(GeneticsRead {
         name,
+        name_steps: None,
         mutated: Vec::new(),
         rows: 0,
         columns: 0,
         symbols: 0,
         genome: Vec::new(),
-    }))
+    });
+    read.name_steps = name_steps;
+    Some(read)
 }
 
 fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Option<GeneticsRead> {
@@ -935,7 +1105,7 @@ fn read_grid(frame: &RgbaImage, title: &TextLine, unit: f32, name: String) -> Op
     }
     let mutated: Vec<String> = mutated.into_iter().collect();
     let columns = positions.iter().map(|&x| index(x)).max().map_or(0, |m| m + 1);
-    Some(GeneticsRead { name, mutated, rows: rows.len(), columns, symbols: symbols.len(), genome })
+    Some(GeneticsRead { name, name_steps: None, mutated, rows: rows.len(), columns, symbols: symbols.len(), genome })
 }
 
 #[cfg(test)]
@@ -1006,8 +1176,8 @@ mod tests {
             }
         }
         let lines = vec![
-            TextLine { text: "Husbandry:".into(), x: 10.0, y: 18.0, w: 110.0, h: 16.0 },
-            TextLine { text: "Horse - Pregnant!".into(), x: 160.0, y: 15.0, w: 200.0, h: 16.0 },
+            TextLine { text: "Husbandry:".into(), x: 10.0, y: 18.0, w: 110.0, h: 16.0, steps: None },
+            TextLine { text: "Horse - Pregnant!".into(), x: 160.0, y: 15.0, w: 200.0, h: 16.0, steps: None },
         ];
         (img, lines)
     }
@@ -1027,6 +1197,65 @@ mod tests {
         assert_eq!(panel_gender(&img, &lines), None);
         let (img, _) = husbandry_row(&female);
         assert_eq!(panel_gender(&img, &[]), None);
+    }
+
+    fn step(label: &str) -> Step {
+        vec![(label.to_string(), -0.1), ("x".to_string(), -3.0)]
+    }
+
+    #[test]
+    fn steps_after_cuts_off_the_label() {
+        // "Genetics for: Kb" with blanks and repeats, as CTC spells it.
+        let labels = ["G", "", "e", "n", "", "for", "", "f", "o", "r", ":", "", " ", "", "K", "K", "", "b", ""];
+        let steps: Vec<Step> = labels.iter().map(|l| step(if *l == "for" { "" } else { l })).collect();
+        let after = steps_after(&steps, "for").unwrap();
+        // From just after the last character before "K" (the space), keeping
+        // the blank that leads into it.
+        assert_eq!(after.len(), 6);
+        assert_eq!(after[1][0].0, "K");
+        assert!(steps_after(&steps, "zzz").is_none());
+        // A colon wide enough to span several steps, straight into the name.
+        let labels = ["f", "o", "r", ":", ":", ":", "R", "", "o"];
+        let steps: Vec<Step> = labels.iter().map(|l| step(l)).collect();
+        let after = steps_after(&steps, "for").unwrap();
+        assert_eq!(after[0][0].0, "R");
+    }
+
+    #[test]
+    fn the_euro_label_is_not_an_e() {
+        let chars: Vec<char> = ALPHABET.chars().collect();
+        assert_eq!(chars.iter().filter(|&&c| c == 'E').count(), 1);
+        assert_eq!(chars[chars.iter().position(|&c| c == 'A').unwrap() - 1], '€');
+    }
+
+    /// Reads every PNG in $STABLE_CAPTURES (whole game frames) and writes
+    /// what the app would get to $STABLE_CAPTURES/reads/<name>.json. For
+    /// checking name scoring against real captures; run with --ignored.
+    #[test]
+    #[ignore]
+    fn dump_reads_of_saved_captures() {
+        let Ok(dir) = std::env::var("STABLE_CAPTURES") else { return };
+        let dir = PathBuf::from(dir);
+        let out = dir.join("reads");
+        std::fs::create_dir_all(&out).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "png") {
+                continue;
+            }
+            let frame = xcap::image::open(&path).unwrap().to_rgba8();
+            let started = std::time::Instant::now();
+            let read = read_panel(&frame, &out.join("portraits"));
+            let ms = started.elapsed().as_millis();
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            match read {
+                Ok(panel) => {
+                    std::fs::write(out.join(format!("{stem}.json")), serde_json::to_string(&panel).unwrap()).unwrap();
+                    println!("{stem}: {} lines, {ms} ms", panel.lines.len());
+                }
+                Err(e) => println!("{stem}: {e}"),
+            }
+        }
     }
 
     #[test]

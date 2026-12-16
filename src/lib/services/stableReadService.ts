@@ -26,12 +26,14 @@ import {
   speciesForRows,
 } from '#lib/utils/genomeFromScreen.js';
 import { sha256Hex } from '#lib/utils/hash.js';
+import type { OcrStep } from '#lib/utils/ocrScore.js';
 import {
   allowedSlips,
   fixBreedPrefix,
   type Identification,
   identifyPet,
   matchPetName,
+  type NameRead,
   nameCandidates,
   nameDistance,
   type PanelAttribute,
@@ -120,6 +122,8 @@ export type GeneticsOutcome =
 
 interface GeneticsCapture {
   name: string;
+  /** The OCR model's steps for the name in the title (see `NameRead`). */
+  name_steps?: OcrStep[] | null;
   mutated: string[];
   rows: number;
   columns: number;
@@ -290,7 +294,7 @@ async function parentFacts(pets: readonly Pet[]): Promise<Map<number, { father: 
  * is exactly one pet's genes still names it.
  */
 async function identify(
-  names: string[],
+  names: (string | NameRead)[],
   owned: readonly Pet[],
   evidence: ReadEvidence,
   g: GeneticsCapture | null,
@@ -306,6 +310,11 @@ async function identify(
   if (id.kind !== 'none') return id;
   const pet = await petByGenome(g, owned);
   return pet ? { kind: 'match', pet } : id;
+}
+
+/** The Genetics window's name, with the model's steps for it when sent. */
+function geneticsName(g: GeneticsCapture): NameRead {
+  return { text: g.name, steps: g.name_steps };
 }
 
 function unmatchedGenetics(g: GeneticsCapture): GeneticsOutcome {
@@ -462,8 +471,8 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     look: null,
     portrait: null,
     attributes: { kind: 'none' },
-    father: fields.father ? matchPetName(fields.father, owned) : null,
-    mother: fields.mother ? matchPetName(fields.mother, owned) : null,
+    father: fields.father ? matchPetName({ text: fields.father, steps: fields.steps?.father }, owned) : null,
+    mother: fields.mother ? matchPetName({ text: fields.mother, steps: fields.steps?.mother }, owned) : null,
     genetics: null,
     panelProblems: [],
     choices: [],
@@ -474,16 +483,17 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
 
   if (!fields.name) {
     if (!g) return { ok: false, reason: 'Found the stable panel but could not read the name on it.' };
-    read.genetics = await geneticsFor(g, await identify([g.name], owned, {}, g));
+    read.genetics = await geneticsFor(g, await identify([geneticsName(g)], owned, {}, g));
     read.pet = read.genetics.kind === 'stored' || read.genetics.kind === 'partial' ? read.genetics.pet : null;
     return { ok: true, read };
   }
 
-  if (g && !sameAnimal) read.genetics = await geneticsFor(g, await identify([g.name], owned, {}, g));
+  if (g && !sameAnimal) read.genetics = await geneticsFor(g, await identify([geneticsName(g)], owned, {}, g));
+  const panelName: NameRead = { text: fields.name, steps: fields.steps?.name };
   const id =
     sameAnimal && g
-      ? await identify([fields.name, g.name], owned, evidence, g)
-      : await identify([fields.name], owned, evidence, null);
+      ? await identify([panelName, geneticsName(g)], owned, evidence, g)
+      : await identify([panelName], owned, evidence, null);
   if (id.kind === 'choose') {
     read.choices = id.pets;
     if (g && sameAnimal) read.genetics = { kind: 'choose', name: g.name, pets: id.pets };
