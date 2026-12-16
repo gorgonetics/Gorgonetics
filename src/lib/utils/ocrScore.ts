@@ -14,8 +14,14 @@
 
 export type OcrStep = [string, number][];
 
-/** Labels the model has: the blank and 96 characters (ocrs's alphabet). */
-const LABELS = 97;
+/**
+ * The characters the model knows (ocrs's alphabet, as `stable_capture.rs`
+ * labels them, the euro sign as "€"). Labels: these and the blank.
+ */
+const ALPHABET = new Set(
+  Array.from(' 0123456789!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~€ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'),
+);
+const LABELS = ALPHABET.size + 1;
 /** A character read in the other case costs this much (log-probability). */
 const CASE_COST = 2;
 /** The log-probability given to a character the model did not rank at all. */
@@ -43,14 +49,30 @@ function swapCase(c: string): string {
  * them, gene file names have none), so a space counts as blank.
  */
 function scoreStep(step: OcrStep): Scored {
-  const lp = new Map(step);
+  // A label listed twice (it should not be) keeps its likelier entry.
+  const lp = new Map<string, number>();
+  for (const [c, p] of step) lp.set(c, Math.max(p, lp.get(c) ?? Number.NEGATIVE_INFINITY));
   const listed = step.reduce((sum, [, p]) => sum + Math.exp(p), 0);
   const rest = Math.max(FLOOR, Math.log(Math.max(1e-13, 1 - listed) / Math.max(1, LABELS - step.length)));
   const raw = (c: string) => lp.get(c) ?? rest;
+  const known = (c: string) => Math.max(raw(c), raw(swapCase(c)) - CASE_COST);
+  const top = step[0]?.[1] ?? rest;
   return {
     blank: logAdd(raw(''), raw(' ')),
-    of: (c: string) => Math.max(raw(c), raw(swapCase(c)) - CASE_COST),
+    of: (c: string) => {
+      if (ALPHABET.has(c)) return known(c);
+      // A character the model cannot output ("ë"): as its plain letter, at a
+      // case slip's cost, or else as whatever the model saw, at one slip.
+      const base = c.normalize('NFD').replace(/\p{M}/gu, '');
+      if (base.length === 1 && ALPHABET.has(base)) return known(base) - CASE_COST;
+      return top - NATS_PER_SLIP;
+    },
   };
+}
+
+/** Two characters CTC must keep apart with a blank: the same letter in either case is one label run. */
+function sameLabel(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
 }
 
 interface Prepared {
@@ -59,6 +81,8 @@ interface Prepared {
   bestTail: number[];
   /** Characters (not spaces) the likeliest labels spell from step t + 1 to the end. */
   tailChars: number[];
+  /** Log-likelihood of the model's own reading, once worked out (see `ocrSlips`). */
+  best?: number;
 }
 
 const prepared = new WeakMap<readonly OcrStep[], Prepared>();
@@ -77,7 +101,7 @@ function prepare(steps: readonly OcrStep[]): Prepared {
     const spells = top(u) !== top(u - 1) && top(u).trim() !== '';
     tailChars[t] = tailChars[u] + (spells ? 1 : 0);
   }
-  const p = { scored, bestTail, tailChars };
+  const p: Prepared = { scored, bestTail, tailChars };
   prepared.set(steps, p);
   return p;
 }
@@ -118,7 +142,7 @@ export function ctcLogLikelihood(text: string, steps: readonly OcrStep[]): numbe
       let a = alpha[s];
       if (s >= 1) a = logAdd(a, alpha[s - 1]);
       // Skip the blank between two different characters.
-      if (s >= 2 && s % 2 === 1 && target[(s - 1) / 2] !== target[(s - 3) / 2]) a = logAdd(a, alpha[s - 2]);
+      if (s >= 2 && s % 2 === 1 && !sameLabel(target[(s - 1) / 2], target[(s - 3) / 2])) a = logAdd(a, alpha[s - 2]);
       if (a !== NEG) next[s] = a + emit(s, t);
     }
     alpha = next;
@@ -157,7 +181,14 @@ export function stepsAfter(steps: readonly OcrStep[], marker: string): OcrStep[]
   if (at < 0) return null;
   const j = spelt.findIndex((x, i) => i >= at + marker.length && /[\p{L}\p{N}]/u.test(x.c));
   if (j < 0) return null;
-  return steps.slice(j === 0 ? 0 : spelt[j - 1].t + 1);
+  if (j === 0) return steps.slice(0);
+  // Start just after the character before the value, all its steps (a wide
+  // ":" can span two or three), keeping the blanks that lead into the value.
+  const top = (t: number) => steps[t]?.[0]?.[0] ?? '';
+  const prevAt = spelt[j - 1].t;
+  let start = prevAt + 1;
+  while (start < spelt[j].t && top(start) === top(prevAt)) start++;
+  return steps.slice(start);
 }
 
 /**
@@ -175,7 +206,10 @@ export const NATS_PER_SLIP = 10;
  * against the model's own reading, so lines of any length compare alike.
  */
 export function ocrSlips(name: string, steps: readonly OcrStep[]): number {
-  const best = ctcLogLikelihood(greedyText(steps), steps);
+  const p = prepare(steps);
+  // The model's own reading scores the same for every name: once per read.
+  p.best ??= ctcLogLikelihood(greedyText(steps), steps);
+  const best = p.best;
   const ll = ctcLogLikelihood(name, steps);
   if (!Number.isFinite(ll)) return Number.POSITIVE_INFINITY;
   return Math.max(0, best - ll) / NATS_PER_SLIP;

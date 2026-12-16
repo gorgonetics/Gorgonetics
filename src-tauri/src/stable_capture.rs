@@ -539,7 +539,7 @@ fn engine() -> Result<&'static ocrs::OcrEngine, String> {
             let load = |bytes: &'static [u8]| rten::Model::load_static_slice(bytes).map_err(|e| e.to_string());
             ocrs::OcrEngine::new(ocrs::OcrEngineParams {
                 detection_model: Some(load(include_bytes!("../resources/ocr/text-detection.onnx"))?),
-                recognition_model: Some(load(include_bytes!("../resources/ocr/text-recognition.onnx"))?),
+                recognition_model: Some(load(RECOGNITION_MODEL)?),
                 ..Default::default()
             })
             .map_err(|e| e.to_string())
@@ -577,8 +577,13 @@ fn segments(engine: &ocrs::OcrEngine, input: &ocrs::OcrInput) -> Result<Vec<Rect
 
 /// The recognition model's labels: label `i + 1` is the `i`th character
 /// here, 0 is CTC's blank. ocrs's default alphabet, which its published
-/// model was trained with (the "E" before "ABC" stands in for the euro sign).
-const ALPHABET: &str = " 0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~EABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+/// model was trained with. ocrs writes the euro sign as "E" (the label
+/// before "A"); here it is "€", so that label never counts as a real E.
+const ALPHABET: &str = " 0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~€ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// The recognition model, embedded once: both the engine and
+/// `recognition_model` load it from these bytes.
+static RECOGNITION_MODEL: &[u8] = include_bytes!("../resources/ocr/text-recognition.onnx");
 
 /// Labels kept per step. A name's character is nearly always among the
 /// model's top few; the rest share what probability is left.
@@ -590,8 +595,7 @@ fn recognition_model() -> Result<&'static rten::Model, String> {
     static MODEL: std::sync::OnceLock<Result<rten::Model, String>> = std::sync::OnceLock::new();
     MODEL
         .get_or_init(|| {
-            rten::Model::load_static_slice(include_bytes!("../resources/ocr/text-recognition.onnx"))
-                .map_err(|e| e.to_string())
+            rten::Model::load_static_slice(RECOGNITION_MODEL).map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(|e| format!("OCR unavailable: {e}"))
@@ -647,11 +651,23 @@ pub fn steps_after(steps: &[Step], marker: &str) -> Option<Vec<Step>> {
         }
         prev = top;
     }
-    let text: String = spelt.iter().map(|(c, _)| c.to_ascii_lowercase()).collect();
-    let at = text.find(&marker.to_ascii_lowercase())? + marker.len();
+    // Matched by character, not byte: "€" is one label but three bytes.
+    let text: Vec<char> = spelt.iter().map(|(c, _)| c.to_ascii_lowercase()).collect();
+    let marker: Vec<char> = marker.to_ascii_lowercase().chars().collect();
+    let at = text.windows(marker.len()).position(|w| w == marker.as_slice())? + marker.len();
     let j = at + spelt[at..].iter().position(|(c, _)| c.is_alphanumeric())?;
-    // Start just after the character before it, to keep the blanks that lead into it.
-    let start = if j == 0 { 0 } else { spelt[j - 1].1 + 1 };
+    // Start just after the character before it (all its steps: a wide ":"
+    // can span two or three), keeping the blanks that lead into the name.
+    let top = |t: usize| steps[t].first().map_or("", |l| l.0.as_str());
+    let start = if j == 0 {
+        0
+    } else {
+        let (prev, mut t) = (spelt[j - 1].1, spelt[j - 1].1 + 1);
+        while t < spelt[j].1 && top(t) == top(prev) {
+            t += 1;
+        }
+        t
+    };
     Some(steps[start..].to_vec())
 }
 
@@ -1198,6 +1214,18 @@ mod tests {
         assert_eq!(after.len(), 6);
         assert_eq!(after[1][0].0, "K");
         assert!(steps_after(&steps, "zzz").is_none());
+        // A colon wide enough to span several steps, straight into the name.
+        let labels = ["f", "o", "r", ":", ":", ":", "R", "", "o"];
+        let steps: Vec<Step> = labels.iter().map(|l| step(l)).collect();
+        let after = steps_after(&steps, "for").unwrap();
+        assert_eq!(after[0][0].0, "R");
+    }
+
+    #[test]
+    fn the_euro_label_is_not_an_e() {
+        let chars: Vec<char> = ALPHABET.chars().collect();
+        assert_eq!(chars.iter().filter(|&&c| c == 'E').count(), 1);
+        assert_eq!(chars[chars.iter().position(|&c| c == 'A').unwrap() - 1], '€');
     }
 
     /// Reads every PNG in $STABLE_CAPTURES (whole game frames) and writes

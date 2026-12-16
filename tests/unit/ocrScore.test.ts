@@ -59,6 +59,39 @@ describe('ocrScore', () => {
     expect(stepsAfter(steps, 'zz')).toBeNull();
   });
 
+  it('cuts all of a wide colon off, not just its first step', () => {
+    const sure = (c: string): OcrStep => [[c, Math.log(1 - 1e-5)]];
+    const steps = ['N', 'a', 'm', 'e', ':', ':', ':', 'R', '', 'o'].map(sure);
+    const after = stepsAfter(steps, ':') ?? [];
+    expect(after[0][0][0]).toBe('R');
+    expect(ocrSlips('Ro', after)).toBe(0);
+  });
+
+  it('scores a name with a letter the model cannot read as its plain letter', () => {
+    const steps = stepsFor('Zoe');
+    expect(ocrSlips('Zoë', steps)).toBeGreaterThan(0);
+    expect(ocrSlips('Zoë', steps)).toBeLessThan(0.5);
+    // Anything else it cannot read costs one slip.
+    expect(ocrSlips('Zo✓', steps)).toBeCloseTo(1, 1);
+  });
+
+  it('keeps the same letter in two cases apart, as two characters', () => {
+    // One "o" on screen is not "Oo".
+    expect(ocrSlips('Oo', stepsFor('o'))).toBeGreaterThan(1);
+  });
+
+  it('keeps the likelier entry of a label listed twice', () => {
+    const steps: OcrStep[] = [
+      [['', 0]],
+      [
+        ['E', Math.log(0.99)],
+        ['E', Math.log(0.001)],
+      ],
+      [['', 0]],
+    ];
+    expect(ocrSlips('E', steps)).toBe(0);
+  });
+
   it('is CTC: likelihoods are probabilities', () => {
     const ll = ctcLogLikelihood('ab', stepsFor('ab'));
     expect(ll).toBeLessThanOrEqual(0);
@@ -80,6 +113,13 @@ describe('identifyPet with the model steps', () => {
     const male = pet('M 8B2 44I3 folder');
     const read = { text: 'F 8B2 4413 folder S', steps: stepsFor('F 8B2 44I3 folder S') };
     expect(identifyPet([read], [male, female])).toEqual({ kind: 'match', pet: female });
+  });
+
+  it('asks when the model made a close call between two pets', () => {
+    const sint = pet('Sb 7D2 KEEP Sint');
+    const fiveInt = pet('Sb 7D2 KEEP 5int');
+    const read = { text: 'Sb 7D2 KEEP Sint', steps: stepsFor('Sb 7D2 KEEP Sint', { 12: ['5', 0.44] }) };
+    expect(identifyPet([read], [sint, fiveInt])).toEqual({ kind: 'choose', pets: [sint, fiveInt] });
   });
 
   it('asks when the model cannot tell two names apart', () => {

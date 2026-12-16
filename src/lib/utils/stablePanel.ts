@@ -342,11 +342,13 @@ export function nameCandidates<T extends MatchablePet>(
 }
 
 /**
- * Scores closer than this count as level. Name slips scored from the
- * model's steps are fractional; two names it cannot tell apart (spaces
- * placed differently, "24 6 5" and "24 65") score the same.
+ * Names closer than this many slips (with the rest of the read equal)
+ * count as level, and the user picks. Name slips scored from the model's
+ * steps are fractional; two names it cannot tell apart (spaces placed
+ * differently, "24 6 5" and "24 65") score the same, and a close call
+ * (S at 0.55 against 5 at 0.44) lands within it.
  */
-const LEVEL = 0.3;
+const LEVEL_SLIPS = 0.3;
 
 function sameName(a: string, b: string): boolean {
   return nameDistance(a, b) <= 1;
@@ -408,7 +410,8 @@ export function identifyPet<T extends MatchablePet>(
   if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet };
   if (scored.length === 0) return { kind: 'none' };
   const best = Math.min(...scored.map((c) => c.score));
-  const level = scored.filter((c) => c.score <= best + LEVEL).map((c) => c.pet);
+  // A slip weighs 3 in the score (see `score` above).
+  const level = scored.filter((c) => c.score <= best + 3 * LEVEL_SLIPS).map((c) => c.pet);
   if (level.length === 1) return { kind: 'match', pet: level[0] };
   const stabled = level.filter((p) => p.stabled);
   if (stabled.length === 1) return { kind: 'match', pet: stabled[0] };
