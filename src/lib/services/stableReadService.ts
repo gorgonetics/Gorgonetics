@@ -27,12 +27,19 @@ import {
 } from '#lib/utils/genomeFromScreen.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import {
+  allowedSlips,
   fixBreedPrefix,
+  type Identification,
+  identifyPet,
   matchPetName,
-  matchStablePet,
+  nameCandidates,
+  nameDistance,
   type PanelAttribute,
   type PanelLine,
+  type PetFacts,
   parseStablePanel,
+  type ReadEvidence,
+  SAME_GENOME,
   type StablePanelFields,
 } from '#lib/utils/stablePanel.js';
 import { type OnScreenResult, pairOnScreen, readGameLogs } from './appearanceService.js';
@@ -65,6 +72,18 @@ export interface StableRead {
   genetics: GeneticsOutcome | null;
   /** Parts of the stable panel that could not be read (cut off, covered). */
   panelProblems: string[];
+  /**
+   * Pets the panel fits equally well (same name, nothing on screen to tell
+   * them apart): the user picks one, then `applyChoice` finishes the read.
+   * Empty otherwise.
+   */
+  choices: Pet[];
+  /** Gender shown on the panel (its Husbandry symbol), when it could be told. */
+  gender: 'Male' | 'Female' | null;
+  /** What the read saw, kept so a choice can be applied later. */
+  capture: PanelCapture;
+  /** The Genetics window shows the same animal as the panel. */
+  sameAnimal: boolean;
 }
 
 /** The attributes the stable panel lists per species (horse "Fertility" is virility). */
@@ -95,7 +114,9 @@ export type GeneticsOutcome =
   /** `importable` when the grid was read in full, so the pet can be added from the screen. */
   | { kind: 'unmatched'; name: string; importable: ScreenGenome | null; problems: string[] }
   /** The window was there but not all of the grid could be read. */
-  | { kind: 'partial'; pet: Pet; problems: string[] };
+  | { kind: 'partial'; pet: Pet; problems: string[] }
+  /** Several pets fit the window's name and nothing on screen tells them apart: the user picks. */
+  | { kind: 'choose'; name: string; pets: Pet[] };
 
 interface GeneticsCapture {
   name: string;
@@ -114,10 +135,12 @@ export interface MutationRecord {
 
 export type StableReadResult = { ok: true; read: StableRead } | { ok: false; reason: string };
 
-interface PanelCapture {
+export interface PanelCapture {
   lines: PanelLine[];
   portrait: string | null;
   genetics: GeneticsCapture | null;
+  /** The Husbandry row's gender symbol, when the app could tell it: 'male' or 'female'. */
+  gender?: string | null;
 }
 
 /** Stored panel row, for the family tree. */
@@ -199,23 +222,105 @@ function countDifferences(a: readonly string[], b: readonly string[]): number {
   return n;
 }
 
-async function applyGenetics(
-  g: GeneticsCapture,
-  owned: readonly Pet[],
-  stabled: readonly Pet[],
-): Promise<GeneticsOutcome> {
-  g = { ...g, name: fixBreedPrefix(g.name) };
-  const pet = matchStablePet(g.name, stabled, owned);
-  if (!pet) {
-    // Too few rows to tell the species: only horses have more than 10.
-    const species = speciesForRows(g.genome.length) ?? (g.genome.length > GENOME_ROWS.beewasp ? 'horse' : null);
-    const problems = species ? genomeProblems(g.genome, species) : genomeProblems(g.genome, 'beewasp');
-    const importable =
-      species && problems.length === 0 && isCompleteGenome(g.genome, species)
-        ? { species, rows: g.genome, mutated: g.mutated }
-        : null;
-    return { kind: 'unmatched', name: g.name, importable, problems };
+/**
+ * Genes on screen that contradict a gene file: a symbol the grid shows
+ * clearly (D, R or x) where the file has another. Cells read as unknown or
+ * unreadable (? and _) say nothing, and rows not on screen are skipped, so
+ * a partly covered grid still tells its own pet from another animal.
+ */
+export function genomeContradictions(file: readonly string[], screen: readonly string[]): number {
+  let n = 0;
+  for (let i = 0; i < screen.length; i++) {
+    const f = file[i] ?? '';
+    const r = screen[i];
+    for (let j = 0; j < r.length; j++) if ('DRx'.includes(r[j]) && f[j] !== undefined && f[j] !== r[j]) n++;
   }
+  return n;
+}
+
+/** Fewer clear genes than this on screen, the grid says nothing about which pet it is. */
+const GENOME_EVIDENCE = 100;
+
+function clearGenes(rows: readonly string[]): number {
+  return rows.reduce((n, r) => n + (r.match(/[DRx]/g)?.length ?? 0), 0);
+}
+
+/** How the grid on screen compares with each pet's gene file (null: no file, or too little on screen). */
+async function genomeFacts(g: GeneticsCapture | null, pets: readonly Pet[]): Promise<Map<number, number | null>> {
+  const out = new Map<number, number | null>();
+  if (!g || clearGenes(g.genome) < GENOME_EVIDENCE) return out;
+  for (const pet of pets) {
+    const text = await findPetGenomeTextByHash(pet.content_hash);
+    out.set(pet.id, text ? genomeContradictions(genomeRows(text), g.genome) : null);
+  }
+  return out;
+}
+
+/**
+ * The one owned pet whose gene file the grid on screen is, whatever its
+ * name: a pet renamed in game, or a name OCR could not make out. Null when
+ * none or several are.
+ */
+async function petByGenome(g: GeneticsCapture | null, owned: readonly Pet[]): Promise<Pet | null> {
+  if (!g || clearGenes(g.genome) < GENOME_EVIDENCE) return null;
+  const rows = await getDb().select<{ content_hash: string; genome_text: string }[]>(
+    "SELECT content_hash, genome_text FROM pets WHERE genome_text IS NOT NULL AND genome_text != ''",
+  );
+  const byHash = new Map(owned.map((p) => [p.content_hash, p]));
+  const hits = rows.filter(
+    (r) => byHash.has(r.content_hash) && genomeContradictions(genomeRows(r.genome_text), g.genome) <= SAME_GENOME,
+  );
+  return hits.length === 1 ? (byHash.get(hits[0].content_hash) ?? null) : null;
+}
+
+/** Parents kept from an earlier read of each pet. */
+async function parentFacts(pets: readonly Pet[]): Promise<Map<number, { father: string; mother: string }>> {
+  const out = new Map<number, { father: string; mother: string }>();
+  for (const pet of pets) {
+    const r = await panelRecordFor(pet.content_hash);
+    if (r) out.set(pet.id, { father: r.father, mother: r.mother });
+  }
+  return out;
+}
+
+/**
+ * Identify the animal from what was read: its names (the panel's, the
+ * Genetics window's, or both when they show the same animal), then the
+ * rest of the read (see `identifyPet`). With nothing by name, a grid that
+ * is exactly one pet's genes still names it.
+ */
+async function identify(
+  names: string[],
+  owned: readonly Pet[],
+  evidence: ReadEvidence,
+  g: GeneticsCapture | null,
+): Promise<Identification<Pet>> {
+  const near = nameCandidates(names, owned).map((c) => c.pet);
+  const [genomes, parents] = await Promise.all([genomeFacts(g, near), parentFacts(near)]);
+  const facts = (pet: Pet): PetFacts => ({
+    genomeDiff: genomes.get(pet.id) ?? null,
+    father: parents.get(pet.id)?.father || null,
+    mother: parents.get(pet.id)?.mother || null,
+  });
+  const id = identifyPet(names, owned, evidence, facts);
+  if (id.kind !== 'none') return id;
+  const pet = await petByGenome(g, owned);
+  return pet ? { kind: 'match', pet } : id;
+}
+
+function unmatchedGenetics(g: GeneticsCapture): GeneticsOutcome {
+  // Too few rows to tell the species: only horses have more than 10.
+  const species = speciesForRows(g.genome.length) ?? (g.genome.length > GENOME_ROWS.beewasp ? 'horse' : null);
+  const problems = species ? genomeProblems(g.genome, species) : genomeProblems(g.genome, 'beewasp');
+  const importable =
+    species && problems.length === 0 && isCompleteGenome(g.genome, species)
+      ? { species, rows: g.genome, mutated: g.mutated }
+      : null;
+  return { kind: 'unmatched', name: g.name, importable, problems };
+}
+
+/** Store the grid's mutations for `pet`, unless the grid was cut off or disagrees with its gene file. */
+export async function applyGenetics(g: GeneticsCapture, pet: Pet): Promise<GeneticsOutcome> {
   const species = appearanceSpecies(pet.species);
   // A grid cut off or covered would miss mutations: store nothing rather
   // than a wrong "none".
@@ -238,6 +343,12 @@ async function applyGenetics(
   }
   await storeMutations(pet.content_hash, g.mutated);
   return { kind: 'stored', pet, mutated: g.mutated, sameAsFile };
+}
+
+async function geneticsFor(g: GeneticsCapture, id: Identification<Pet>): Promise<GeneticsOutcome> {
+  if (id.kind === 'match') return applyGenetics(g, id.pet);
+  if (id.kind === 'choose') return { kind: 'choose', name: g.name, pets: id.pets };
+  return unmatchedGenetics(g);
 }
 
 /**
@@ -271,6 +382,7 @@ export async function importFromScreen(
   genome: ScreenGenome,
   name: string,
   character: string,
+  gender: 'Male' | 'Female' | null = null,
 ): Promise<{ ok: boolean; text: string }> {
   const entity = name.trim();
   if (!entity) return { ok: false, text: 'Give the animal its in-game name first.' };
@@ -282,7 +394,12 @@ export async function importFromScreen(
     species: genome.species,
     rows: genome.rows,
   });
-  const result = await uploadPet(content, { name: entity, sourcePath: 'Read from the Genetics window' });
+  // The gender the panel showed, for a name that gives none (else Male by default).
+  const result = await uploadPet(content, {
+    name: entity,
+    sourcePath: 'Read from the Genetics window',
+    ...(gender ? { gender } : {}),
+  });
   if (result.status !== 'success') return { ok: false, text: result.message };
   await storeMutations(await sha256Hex(content), genome.mutated);
   await appState.loadPets();
@@ -303,6 +420,13 @@ export async function panelRecordFor(contentHash: string): Promise<PanelRecord |
   return r ? { ...r, attributes: JSON.parse(r.attributes) as Record<string, PanelAttribute> } : null;
 }
 
+function panelGender(capture: PanelCapture, fields: StablePanelFields): 'Male' | 'Female' | null {
+  if (capture.gender === 'female') return 'Female';
+  if (capture.gender === 'male') return 'Male';
+  // Only a female can be pregnant.
+  return fields.husbandry && /pregnant/i.test(fields.husbandry) ? 'Female' : null;
+}
+
 /**
  * Read the panel now and apply it. `pets` is the current list; `portrait`
  * says whether to save the animal's picture into its gallery.
@@ -316,42 +440,78 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
   } catch (err) {
     return { ok: false, reason: String(err) };
   }
+  if (capture.genetics)
+    capture = { ...capture, genetics: { ...capture.genetics, name: fixBreedPrefix(capture.genetics.name) } };
   const fields = parseStablePanel(capture.lines);
   const owned = pets.filter((p) => !p.wild);
-  const stabled = owned.filter((p) => p.stabled);
-  const genetics = capture.genetics ? await applyGenetics(capture.genetics, owned, stabled) : null;
-  if (!fields.name) {
-    if (genetics) {
-      const read: StableRead = {
-        fields,
-        pet: genetics.kind === 'unmatched' ? null : genetics.pet,
-        look: null,
-        portrait: null,
-        attributes: { kind: 'none' },
-        father: null,
-        mother: null,
-        genetics,
-        panelProblems: [],
-      };
-      return { ok: true, read };
-    }
-    return { ok: false, reason: 'Found the stable panel but could not read the name on it.' };
-  }
-
-  const pet = matchStablePet(fields.name, stabled, owned);
-  const parent = (name: string | null) => (name ? matchPetName(name, owned) : null);
+  const g = capture.genetics;
+  const gender = panelGender(capture, fields);
+  const evidence: ReadEvidence = {
+    gender,
+    breed: fields.breed,
+    father: fields.father,
+    mother: fields.mother,
+    attributes: fields.attributes,
+  };
+  // The Genetics window beside the panel usually shows the same animal:
+  // then both names and the grid identify it together.
+  const sameAnimal = !!(g && fields.name && nameDistance(g.name, fields.name) <= allowedSlips(fields.name));
   const read: StableRead = {
     fields,
-    pet,
+    pet: null,
     look: null,
     portrait: null,
     attributes: { kind: 'none' },
-    father: parent(fields.father),
-    mother: parent(fields.mother),
-    genetics,
+    father: fields.father ? matchPetName(fields.father, owned) : null,
+    mother: fields.mother ? matchPetName(fields.mother, owned) : null,
+    genetics: null,
     panelProblems: [],
+    choices: [],
+    gender,
+    capture,
+    sameAnimal,
   };
-  if (!pet) return { ok: true, read };
+
+  if (!fields.name) {
+    if (!g) return { ok: false, reason: 'Found the stable panel but could not read the name on it.' };
+    read.genetics = await geneticsFor(g, await identify([g.name], owned, {}, g));
+    read.pet = read.genetics.kind === 'stored' || read.genetics.kind === 'partial' ? read.genetics.pet : null;
+    return { ok: true, read };
+  }
+
+  if (g && !sameAnimal) read.genetics = await geneticsFor(g, await identify([g.name], owned, {}, g));
+  const id =
+    sameAnimal && g
+      ? await identify([fields.name, g.name], owned, evidence, g)
+      : await identify([fields.name], owned, evidence, null);
+  if (id.kind === 'choose') {
+    read.choices = id.pets;
+    if (g && sameAnimal) read.genetics = { kind: 'choose', name: g.name, pets: id.pets };
+    return { ok: true, read };
+  }
+  if (id.kind === 'none') {
+    if (g && sameAnimal) read.genetics = unmatchedGenetics(g);
+    return { ok: true, read };
+  }
+  return { ok: true, read: await applyToPet(read, id.pet, options) };
+}
+
+/** The user picked which pet a read is: finish it for that pet. */
+export async function applyChoice(read: StableRead, pet: Pet, options: { portrait: boolean }): Promise<StableRead> {
+  return applyToPet({ ...read, choices: [] }, pet, options);
+}
+
+/** The user picked which pet a Genetics window (beside another animal's panel) shows. */
+export async function applyGeneticsChoice(read: StableRead, pet: Pet): Promise<StableRead> {
+  const g = read.capture.genetics;
+  return g ? { ...read, genetics: await applyGenetics(g, pet) } : read;
+}
+
+/** Record everything the read shows for `pet`: look, portrait, attributes, parents and, for the same animal, its genes. */
+async function applyToPet(base: StableRead, pet: Pet, options: { portrait: boolean }): Promise<StableRead> {
+  const { capture, fields } = base;
+  const read: StableRead = { ...base, pet };
+  if (capture.genetics && read.sameAnimal) read.genetics = await applyGenetics(capture.genetics, pet);
 
   if (appearanceSpecies(pet.species)) {
     try {
@@ -364,6 +524,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
   }
 
   if (options.portrait && capture.portrait) {
+    const { invoke } = await import('@tauri-apps/api/core');
     try {
       const attached = await invoke<{ filename: string | null; same_as: string | null }>('attach_capture', {
         petId: pet.id,
@@ -384,6 +545,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     read.portrait = { ok: false, text: 'Could not find the portrait box on the panel.' };
   }
 
+  if (!fields.name) return read;
   read.panelProblems = panelProblems(pet, fields);
   // Fill only from a complete set: filling marks the pet as measured, which
   // would hide the missing ones. A partial set is still compared.
@@ -399,5 +561,5 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
   }
 
   await storePanel(pet.content_hash, fields);
-  return { ok: true, read };
+  return read;
 }

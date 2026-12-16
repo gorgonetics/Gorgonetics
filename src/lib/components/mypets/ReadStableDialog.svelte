@@ -12,10 +12,19 @@ const shortcutQueue: { tail: Promise<void> } = { tail: Promise.resolve() };
  * checks the attributes, and keeps the parents. See stableReadService.
  */
 import { onDestroy, onMount } from 'svelte';
-import { importFromScreen, readStable, type StableRead, screenCharacter } from '#lib/services/stableReadService.js';
+import {
+  applyChoice,
+  applyGeneticsChoice,
+  importFromScreen,
+  readStable,
+  type StableRead,
+  screenCharacter,
+} from '#lib/services/stableReadService.js';
 import { refreshMutations, refreshObserved, screenshotOnRecord } from '#lib/stores/appearance.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
+import type { Pet } from '#lib/types/index.js';
+import { genderInName } from '#lib/utils/stablePanel.js';
 import { capitalize } from '#lib/utils/string.js';
 
 interface Props {
@@ -64,18 +73,7 @@ async function readNow(): Promise<void> {
         }
       : { id, at: new Date(), error: result.reason };
     entries = [entry, ...entries].slice(0, 30);
-    await refreshObserved();
-    await refreshMutations();
-    // With auto-share on, publish what was just read (look, mutations,
-    // parents) for this pet as a correction, but only if it is shared
-    // already: a read never makes a pet public. In the background; it never
-    // fails the read.
-    if (result.ok && result.read.pet) {
-      const petId = result.read.pet.id;
-      void import('#lib/services/autoShare.js')
-        .then((m) => m.autoShareReadPet(petId))
-        .catch((err) => console.warn('auto-share after a stable read failed:', err));
-    }
+    await afterRead(result.ok ? result.read : null);
   } catch (err) {
     entries = [{ id, at: new Date(), error: String(err) }, ...entries];
   } finally {
@@ -83,10 +81,78 @@ async function readNow(): Promise<void> {
   }
 }
 
+async function afterRead(read: StableRead | null): Promise<void> {
+  await refreshObserved();
+  await refreshMutations();
+  // With auto-share on, publish what was just read (look, mutations,
+  // parents) for this pet as a correction, but only if it is shared
+  // already: a read never makes a pet public. In the background; it never
+  // fails the read.
+  if (read?.pet) {
+    const petId = read.pet.id;
+    void import('#lib/services/autoShare.js')
+      .then((m) => m.autoShareReadPet(petId))
+      .catch((err) => console.warn('auto-share after a stable read failed:', err));
+  }
+}
+
+/** The user said which pet the panel (and the Genetics window beside it) shows. */
+async function choose(entry: Entry, pet: Pet): Promise<void> {
+  if (!entry.read || busy) return;
+  busy = true;
+  try {
+    const read = await applyChoice(entry.read, pet, { portrait: $screenshotOnRecord });
+    entries = entries.map((e) => (e.id === entry.id ? { ...e, read } : e));
+    await afterRead(read);
+  } catch (err) {
+    entries = entries.map((e) => (e.id === entry.id ? { ...e, error: String(err) } : e));
+  } finally {
+    busy = false;
+  }
+}
+
+/** The user said which pet a Genetics window showing another animal is. */
+async function chooseGenetics(entry: Entry, pet: Pet): Promise<void> {
+  if (!entry.read || busy) return;
+  busy = true;
+  try {
+    const read = await applyGeneticsChoice(entry.read, pet);
+    entries = entries.map((e) => (e.id === entry.id ? { ...e, read } : e));
+    await refreshMutations();
+  } catch (err) {
+    entries = entries.map((e) => (e.id === entry.id ? { ...e, error: String(err) } : e));
+  } finally {
+    busy = false;
+  }
+}
+
+/** What tells one candidate from another on the pick list. */
+function describe(pet: Pet): string {
+  const parts = [genderInName(pet.name), pet.breed, pet.stabled ? 'stabled' : null].filter(Boolean);
+  return parts.length > 0 ? ` (${parts.join(', ')})` : '';
+}
+
+/** The Genetics window's reading of the name, when it differs from the panel's. */
+function otherReading(read: StableRead): string | null {
+  const g = read.capture.genetics;
+  if (!g || !read.sameAnimal || !read.fields.name) return null;
+  return g.name.replace(/\s+/g, ' ') !== read.fields.name.replace(/\s+/g, ' ') ? g.name : null;
+}
+
+/** The name has characters screen reading mixes up (5/S, 1/I/l, 0/O). */
+function hasLookalikes(name: string | undefined): boolean {
+  return !!name && /[5S1Il|0O]/.test(name);
+}
+
 async function addFromScreen(entry: Entry): Promise<void> {
   const g = entry.read?.genetics;
   if (g?.kind !== 'unmatched' || !g.importable) return;
-  const added = await importFromScreen(g.importable, entry.addName ?? '', entry.addCharacter ?? '');
+  const added = await importFromScreen(
+    g.importable,
+    entry.addName ?? '',
+    entry.addCharacter ?? '',
+    entry.read?.gender ?? null,
+  );
   entries = entries.map((e) => (e.id === entry.id ? { ...e, added } : e));
   if (added.ok) await refreshMutations();
 }
@@ -197,6 +263,10 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
               <span class="rs-name">
                 {#if entry.read?.pet}
                   {entry.read.pet.name}
+                {:else if entry.read && entry.read.choices.length > 0}
+                  Which animal is “{entry.read.fields.name}”?
+                {:else if entry.read?.genetics?.kind === 'choose'}
+                  Which animal is “{entry.read.genetics.name}”?
                 {:else if entry.read}
                   No pet named “{entry.read.fields.name ?? (entry.read.genetics?.kind === 'unmatched' ? entry.read.genetics.name : '?')}”
                 {:else}
@@ -223,7 +293,24 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                   <span class="rs-muted">Make sure the whole panel and grid are on screen with nothing over them (enlarge or move the windows), then read again.</span>
                 </div>
               {/if}
-              {#if !read.pet}
+              {#if !read.pet && read.choices.length > 0}
+                <p class="rs-muted">
+                  More than one of your animals fits what was read, and nothing on screen tells them apart. Pick the one
+                  shown in game:
+                </p>
+                <div class="rs-choices" data-testid="read-stable-choices">
+                  {#each read.choices as c (c.id)}
+                    <button type="button" class="rs-btn" disabled={busy} onclick={() => choose(entry, c)}>{c.name}{describe(c)}</button>
+                  {/each}
+                </div>
+              {:else if !read.pet && read.genetics?.kind === 'choose'}
+                <p class="rs-muted">More than one of your animals fits the Genetics window. Pick the one shown in game:</p>
+                <div class="rs-choices">
+                  {#each read.genetics.pets as c (c.id)}
+                    <button type="button" class="rs-btn" disabled={busy} onclick={() => chooseGenetics(entry, c)}>{c.name}{describe(c)}</button>
+                  {/each}
+                </div>
+              {:else if !read.pet}
                 {#if read.genetics?.kind === 'unmatched' && read.genetics.importable}
                   {#if entry.added?.ok}
                     <p class="rs-ok-inline">{entry.added.text} Read it again to record its look and portrait.</p>
@@ -239,6 +326,18 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                       <input type="text" aria-label="Character" placeholder="Character" bind:value={entry.addCharacter} />
                       <button type="button" class="rs-btn" data-testid="read-stable-add" onclick={() => addFromScreen(entry)}>Add from screen</button>
                     </div>
+                    {#if otherReading(read)}
+                      {@const other = otherReading(read) ?? ''}
+                      <p class="rs-muted rs-hint">
+                        The Genetics window reads the name as “{other}”.
+                        {#if entry.addName !== other}
+                          <button type="button" class="rs-btn" onclick={() => { entry.addName = other; }}>Use that</button>
+                        {/if}
+                      </p>
+                    {/if}
+                    {#if hasLookalikes(entry.addName)}
+                      <p class="rs-muted rs-hint">Screen reading can mix up 5 and S, 1, I and l, 0 and O: check those against the game.</p>
+                    {/if}
                     {#if entry.added}
                       <p class="rs-bad">{entry.added.text}</p>
                     {/if}
@@ -298,6 +397,13 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                     <li class="bad">Mutations not saved (see above)</li>
                   {:else if read.genetics?.kind === 'unmatched'}
                     <li class="bad">Genetics window shows “{read.genetics.name}”, which matches no pet</li>
+                  {:else if read.genetics?.kind === 'choose'}
+                    <li class="bad">
+                      Genetics window shows “{read.genetics.name}”: which animal is it?
+                      {#each read.genetics.pets as c (c.id)}
+                        <button type="button" class="rs-btn" disabled={busy} onclick={() => chooseGenetics(entry, c)}>{c.name}{describe(c)}</button>
+                      {/each}
+                    </li>
                   {/if}
                 </ul>
               {/if}
@@ -464,6 +570,22 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
     background: var(--bg-primary);
     color: var(--text-primary);
     font-size: 12px;
+  }
+
+  .rs-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs);
+  }
+
+  .rs-choices .rs-btn {
+    margin-left: 0;
+    padding: var(--space-3xs) var(--space-sm);
+    font-size: 12px;
+  }
+
+  .rs-hint {
+    margin: var(--space-2xs) 0 0;
   }
 
   .rs-parents {

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   fixBreedPrefix,
+  genderInName,
+  identifyPet,
   matchPetName,
-  matchStablePet,
+  ocrKey,
   type PanelLine,
   parseStablePanel,
 } from '#lib/utils/stablePanel.js';
@@ -164,10 +166,83 @@ describe('values OCR reads as letters', () => {
   });
 });
 
-describe('matchStablePet', () => {
+describe('identifyPet', () => {
+  const pet = (name: string, extra: object = {}) => ({ name, ...extra });
+
   it('prefers an exact owned name over a near stabled one', () => {
-    const near = { name: 'Bl M 14 28 38' };
-    const exact = { name: 'Bl M 14 28 30' };
-    expect(matchStablePet('Bl M 14 28 30', [near], [near, exact])).toBe(exact);
+    const near = pet('Bl M 14 28 38', { stabled: true });
+    const exact = pet('Bl M 14 28 30');
+    expect(identifyPet(['Bl M 14 28 30'], [near, exact])).toEqual({ kind: 'match', pet: exact });
+  });
+
+  it('folds the characters OCR mixes up: 5 and S, 1 and I, 0 and O, and spaces', () => {
+    expect(ocrKey('F Sb 7D2 KEEP 5int')).toBe(ocrKey('FSb7D2KEEPSint'));
+    expect(ocrKey('F 8B2 44I3 folder')).toBe(ocrKey('F 8B2 4413 folder'));
+    expect(ocrKey('O1')).toBe(ocrKey('0l'));
+    const sint = pet('F Sb 7D2 KEEP 5int');
+    expect(identifyPet(['Sb 7D2 KEEP Sint'], [sint, pet('Roach')])).toEqual({ kind: 'match', pet: sint });
+    expect(identifyPet(['F Sb 7D2 KEEP Sint'], [sint])).toEqual({ kind: 'match', pet: sint });
+  });
+
+  it('tells two pets named alike apart by the M or F in their names', () => {
+    const female = pet('F 8B2 44I3 folder');
+    const male = pet('M 8B2 44I3 folder');
+    // The Genetics window title, misread and with a stray letter after it.
+    expect(identifyPet(['F 8B2 4413 folder S'], [male, female])).toEqual({ kind: 'match', pet: female });
+    // With only the male in the app, a read of the female is no match when the panel shows a female.
+    expect(identifyPet(['F 8B2 4413 folder'], [male], { gender: 'Female' })).toEqual({ kind: 'none' });
+    // A name that lost its first letter fits both: the panel's gender decides.
+    expect(identifyPet(['8B2 4413 folder'], [male, female], { gender: 'Female' })).toEqual({
+      kind: 'match',
+      pet: female,
+    });
+  });
+
+  it('rules out another breed', () => {
+    const paint = pet('Roach', { breed: 'Paint' });
+    const kurbone = pet('Roach', { breed: 'Kurbone' });
+    expect(identifyPet(['Roach'], [kurbone, paint], { breed: 'Paint (Pt)' })).toEqual({ kind: 'match', pet: paint });
+  });
+
+  it('uses attributes and parents to break a tie', () => {
+    const a = pet('Roach', { attributes_measured: true, toughness: 96, intelligence: 57 });
+    const b = pet('Roach', { attributes_measured: true, toughness: 80, intelligence: 51 });
+    const attributes = { toughness: { value: 96, capped: false }, intelligence: { value: 57, capped: false } };
+    expect(identifyPet(['Roach'], [b, a], { attributes })).toEqual({ kind: 'match', pet: a });
+    const facts = (p: { name: string }) => ({ father: p === b ? 'M PURE BEST CLONER' : 'Someone' });
+    const c = pet('Roach');
+    const d = pet('Roach');
+    expect(identifyPet(['Roach'], [c, d], { father: 'M PURE BEST CLONER' }, (p) => facts(p === c ? b : a))).toEqual({
+      kind: 'match',
+      pet: c,
+    });
+  });
+
+  it('lets the gene grid settle it, and rules out a pet whose genes differ', () => {
+    const a = pet('Roach');
+    const b = pet('Roach');
+    expect(identifyPet(['Roach'], [a, b], {}, (p) => ({ genomeDiff: p === b ? 0 : 124 }))).toEqual({
+      kind: 'match',
+      pet: b,
+    });
+    expect(identifyPet(['Roach'], [a], {}, () => ({ genomeDiff: 124 }))).toEqual({ kind: 'none' });
+  });
+
+  it('asks the user when several pets still fit', () => {
+    const a = pet('Roach');
+    const b = pet('Ro ach');
+    expect(identifyPet(['Roach'], [a, b])).toEqual({ kind: 'choose', pets: [a, b] });
+    const s = pet('Roach', { stabled: true });
+    expect(identifyPet(['Roach'], [a, s])).toEqual({ kind: 'match', pet: s });
+  });
+});
+
+describe('genderInName', () => {
+  it('reads M or F from a structured name or a leading word', () => {
+    expect(genderInName('Kb F 28 98 100 98 83 26 25')).toBe('Female');
+    expect(genderInName('M PURE BEST CLONER')).toBe('Male');
+    expect(genderInName('F 8B2 44I3 folder')).toBe('Female');
+    expect(genderInName('Roach')).toBeNull();
+    expect(genderInName('Fancy M')).toBeNull();
   });
 });

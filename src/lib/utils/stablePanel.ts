@@ -199,42 +199,178 @@ export function nameKey(name: string): string {
 }
 
 /**
- * The pet among `candidates` the panel's name is. Exact (spaces ignored)
- * wins; else one name within a slip or two of OCR noise, if it is the only
- * one that close. Null when none or several.
+ * Characters OCR mixes up in the game's font, each folded to one letter:
+ * 5 and S ("5int" read as "Sint"), 1, I and l ("44I3" read as "4413"), 0
+ * and O, 8 and B, 2 and Z. Case is dropped too.
  */
-export function matchPetName<T extends { name: string }>(ocrName: string, candidates: readonly T[]): T | null {
-  const key = nameKey(ocrName);
-  const exact = candidates.filter((p) => nameKey(p.name ?? '') === key);
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) return null;
-  const allowed = Math.max(1, Math.floor(key.length / 10));
-  const scored = candidates
-    .map((p) => ({ p, d: distance(nameKey(p.name ?? ''), key) }))
-    .filter((s) => s.d <= allowed)
-    .sort((a, b) => a.d - b.d);
-  if (scored.length === 0) return null;
-  if (scored.length > 1 && scored[1].d === scored[0].d) return null;
-  return scored[0].p;
+const LOOKALIKES: Record<string, string> = {
+  '5': 's',
+  '1': 'l',
+  i: 'l',
+  '|': 'l',
+  '!': 'l',
+  '0': 'o',
+  '8': 'b',
+  '2': 'z',
+};
+
+/** A name as OCR could have read it: spaces, case and look-alike characters folded away. */
+export function ocrKey(name: string): string {
+  return Array.from(name.toLowerCase().replace(/\s+/g, ''), (c) => LOOKALIKES[c] ?? c).join('');
+}
+
+/** How far two names are apart once OCR's look-alikes are folded. */
+export function nameDistance(a: string, b: string): number {
+  return distance(ocrKey(a), ocrKey(b));
+}
+
+/** Slips allowed between a name read and a pet's: one, and one more per 7 characters past that. */
+export function allowedSlips(name: string): number {
+  return Math.max(1, Math.round(ocrKey(name).length / 7));
+}
+
+type PanelGender = 'Male' | 'Female';
+
+/**
+ * The gender a pet's name gives, if it gives one: a structured name
+ * ("Kb F 28 98 …": breed code, M or F, values) or a name that starts with
+ * M or F as a word ("F 8B2 44I3 folder"), a naming habit players use. The
+ * stored `gender` is no help here: a pet whose name gives none is stored as
+ * Male by default.
+ */
+export function genderInName(name: string): PanelGender | null {
+  const t = name.trim().split(/\s+/);
+  const of = (s: string | undefined): PanelGender | null =>
+    s === 'M' || s === 'm' ? 'Male' : s === 'F' || s === 'f' ? 'Female' : null;
+  if (t.length >= 3 && /^\d+$/.test(t[2]) && of(t[1])) return of(t[1]);
+  return t[0] === 'M' || t[0] === 'F' ? of(t[0]) : null;
+}
+
+/** "Paint (Pt)" → "Paint". */
+export function panelBreedName(breed: string | null | undefined): string | null {
+  const b = breed?.replace(/\(.*$/, '').trim();
+  return b ? b : null;
+}
+
+/** What else the read shows about the animal, besides its name. */
+export interface ReadEvidence {
+  gender?: PanelGender | null;
+  /** As the panel shows it ("Paint (Pt)"). */
+  breed?: string | null;
+  father?: string | null;
+  mother?: string | null;
+  attributes?: Record<string, PanelAttribute>;
+}
+
+/** What the app knows about a candidate beyond its row: parents from an earlier read, how its genes compare with the grid on screen. */
+export interface PetFacts {
+  father?: string | null;
+  mother?: string | null;
+  /** Genes on the Genetics window that differ from this pet's gene file (null: nothing to compare). */
+  genomeDiff?: number | null;
+}
+
+/** At most this many genes apart, the grid on screen is this pet's (a covered symbol or two misread). */
+export const SAME_GENOME = 3;
+/** More genes apart than this, the grid is another animal's. */
+export const OTHER_GENOME = 20;
+
+export interface MatchablePet {
+  name: string;
+  breed?: string | null;
+  stabled?: boolean;
+  attributes_measured?: boolean | number;
+}
+
+export type Identification<T> = { kind: 'match'; pet: T } | { kind: 'choose'; pets: T[] } | { kind: 'none' };
+
+/** Pets whose names are within OCR's slips of any of `names`, with how close (the closest name counts). */
+export function nameCandidates<T extends MatchablePet>(
+  names: readonly string[],
+  pets: readonly T[],
+): { pet: T; d: number }[] {
+  const keys = names.filter((n) => n.trim());
+  if (keys.length === 0) return [];
+  return pets
+    .map((pet) => {
+      const d = Math.min(
+        ...keys.map((n) => {
+          const d = nameDistance(n, pet.name ?? '');
+          return d <= allowedSlips(n) ? d : Number.POSITIVE_INFINITY;
+        }),
+      );
+      return { pet, d };
+    })
+    .filter((c) => Number.isFinite(c.d));
+}
+
+function sameName(a: string, b: string): boolean {
+  return nameDistance(a, b) <= 1;
 }
 
 /**
- * The pet a name read in the stable is: an exact name among stabled pets,
- * then among all owned pets, and only then a near match (stabled first).
- * A near stabled match must not beat an exact match elsewhere: the stabled
- * flag can be stale.
+ * Which pet a read is. Names first, OCR's look-alikes folded (5/S, 1/I/l,
+ * 0/O) and a slip or two allowed; then what else the read shows:
+ *
+ * - ruled out: a gender, breed or gene grid that is not the pet's;
+ * - for: the gene grid on screen (decides on its own), parents and
+ *   attributes that agree with what the app has;
+ * - one slip more in the name weighs as much as three agreeing
+ *   facts.
+ *
+ * When two or more stay level, the user picks (`choose`) rather than the
+ * app guessing; a pet marked stabled wins a tie first, as the panel shows a
+ * stabled animal.
  */
-export function matchStablePet<T extends { name: string }>(
-  ocrName: string,
-  stabled: readonly T[],
-  owned: readonly T[],
-): T | null {
-  const key = nameKey(ocrName);
-  const exact = (list: readonly T[]) => list.filter((p) => nameKey(p.name ?? '') === key);
-  const inStable = exact(stabled);
-  if (inStable.length === 1) return inStable[0];
-  const inOwned = exact(owned);
-  if (inOwned.length === 1) return inOwned[0];
-  if (inStable.length > 1 || inOwned.length > 1) return null;
-  return matchPetName(ocrName, stabled) ?? matchPetName(ocrName, owned);
+export function identifyPet<T extends MatchablePet>(
+  names: readonly string[],
+  pets: readonly T[],
+  evidence: ReadEvidence = {},
+  facts: (pet: T) => PetFacts = () => ({}),
+): Identification<T> {
+  const breed = panelBreedName(evidence.breed);
+  const scored = nameCandidates(names, pets)
+    .map(({ pet, d }) => {
+      const f = facts(pet);
+      let support = 0;
+      let ruledOut = false;
+      const g = genderInName(pet.name ?? '');
+      if (evidence.gender && g && g !== evidence.gender) ruledOut = true;
+      if (breed && pet.breed && nameDistance(breed, pet.breed) > 1) ruledOut = true;
+      const genome = f.genomeDiff ?? null;
+      if (genome !== null && genome > OTHER_GENOME) ruledOut = true;
+      const sameGenome = genome !== null && genome <= SAME_GENOME;
+      for (const parent of ['father', 'mother'] as const) {
+        const read = evidence[parent];
+        const known = f[parent];
+        if (read && known) support += sameName(read, known) ? 1 : -1;
+      }
+      const shown = Object.entries(evidence.attributes ?? {});
+      if (pet.attributes_measured && shown.length > 0) {
+        const stored = pet as unknown as Record<string, number | null | undefined>;
+        const agree = shown.filter(([k, a]) => {
+          const v = stored[k];
+          return v != null && (a.capped ? v >= a.value : v === a.value);
+        }).length;
+        support += agree === shown.length ? 2 : agree >= shown.length - 1 ? 1 : agree < shown.length / 2 ? -1 : 0;
+      }
+      return { pet, score: 3 * d - support, ruledOut, sameGenome };
+    })
+    .filter((c) => !c.ruledOut);
+  // The grid on screen is one pet's genes: that settles it.
+  const byGenome = scored.filter((c) => c.sameGenome);
+  if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet };
+  if (scored.length === 0) return { kind: 'none' };
+  const best = Math.min(...scored.map((c) => c.score));
+  const level = scored.filter((c) => c.score === best).map((c) => c.pet);
+  if (level.length === 1) return { kind: 'match', pet: level[0] };
+  const stabled = level.filter((p) => p.stabled);
+  if (stabled.length === 1) return { kind: 'match', pet: stabled[0] };
+  return { kind: 'choose', pets: stabled.length > 1 ? stabled : level };
+}
+
+/** The one pet `ocrName` names, or null when none or several do (a parent named on the panel). */
+export function matchPetName<T extends MatchablePet>(ocrName: string, candidates: readonly T[]): T | null {
+  const id = identifyPet([ocrName], candidates);
+  return id.kind === 'match' ? id.pet : null;
 }
