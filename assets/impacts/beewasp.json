@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "species": "beewasp",
+  "generatedAt": "2026-12-17T23:34:55Z",
+  "source": {"commit":"e69644b1eaee258b51c647f9f30e3f94b46e259e","considered":14,"used":11,"excluded":0,"corpusHash":"adbda28a33c108772b958bbc72e75b2ac61c75a50fbe36d95a7871e7eb7d3a43"},
+  "validation": {"tested":4,"exact":4},
+  "coverage": {
+    "enthusiasm": {"slots":19,"published":0},
+    "ferocity": {"slots":21,"published":2},
+    "friendliness": {"slots":20,"published":4},
+    "intelligence": {"slots":20,"published":0},
+    "ruggedness": {"slots":21,"published":0},
+    "toughness": {"slots":20,"published":3},
+    "virility": {"slots":20,"published":4}
+  },
+  "impacts": [
+    {"gene":"01C2","expression":"dominant","attribute":"virility","sign":-1,"breed":"","magnitude":-3,"tier":"derived","support":2},
+    {"gene":"01F3","expression":"recessive","attribute":"virility","sign":1,"breed":"","magnitude":3,"tier":"direct","support":1},
+    {"gene":"01H1","expression":"dominant","attribute":"friendliness","sign":-1,"breed":"","magnitude":-5,"tier":"derived","support":1},
+    {"gene":"02C1","expression":"recessive","attribute":"virility","sign":1,"breed":"","magnitude":3,"tier":"direct","support":1},
+    {"gene":"04B1","expression":"recessive","attribute":"toughness","sign":1,"breed":"","magnitude":2,"tier":"direct","support":1},
+    {"gene":"05B3","expression":"dominant","attribute":"friendliness","sign":-1,"breed":"","magnitude":-3,"tier":"derived","support":1},
+    {"gene":"05C2","expression":"dominant","attribute":"toughness","sign":-1,"breed":"","magnitude":-7,"tier":"derived","support":1},
+    {"gene":"06A1","expression":"dominant","attribute":"toughness","sign":-1,"breed":"","magnitude":-9,"tier":"direct","support":1},
+    {"gene":"06B3","expression":"recessive","attribute":"ferocity","sign":1,"breed":"","magnitude":5,"tier":"direct","support":1},
+    {"gene":"07E4","expression":"recessive","attribute":"friendliness","sign":1,"breed":"","magnitude":3,"tier":"direct","support":1},
+    {"gene":"09B2","expression":"dominant","attribute":"ferocity","sign":-1,"breed":"","magnitude":-4,"tier":"direct","support":1},
+    {"gene":"09D1","expression":"recessive","attribute":"friendliness","sign":1,"breed":"","magnitude":2,"tier":"direct","support":1},
+    {"gene":"09E4","expression":"dominant","attribute":"virility","sign":-1,"breed":"","magnitude":-5,"tier":"derived","support":1}
+  ],
+  "swings": [],
+  "bases": []
+}
