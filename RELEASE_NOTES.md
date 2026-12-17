@@ -1,18 +1,11 @@
-# v0.13.0
+# v0.13.1
 
-The desktop app can now read the animal open in the game's stable from a screenshot, and it records each pet's look.
+Read stable is better at working out which pet is on screen, after feedback from players.
 
-- **Read stable.** Open the Read stable dialog in My Pets and press Ctrl+Shift+G while the game has focus. The app captures the game window and reads it on your machine.
-  - **Stable panel:** the animal is matched to a pet by name. Missing attributes are filled in, and values that differ from what you stored are listed with a fix button. Parents and breeder are saved, and a portrait is added to the pet's gallery.
-  - **Genetics window:** mutated genes (drawn red in game) are recorded and shown as a red ring on the gene grid, in the pet editor and in Free up slots.
-  - **Add from screen:** if you can't save gene files, the app can build the pet from the Genetics window. A later real gene file save matches it.
-  - Nothing partial is saved when the window is cut off or covered, or when some cells can't be read.
-- **Recorded looks.** After each import the app pairs the pets you viewed in game with their gene files, and stores each pet's look. The pet drawer and editor show each distinct look, how often it was seen, and whether it is confirmed by Read stable. A **To do in game** list shows stabled pets with no recorded look yet. Bee and wasp looks show colour swatches. Horse looks show values only, because the logged horse colour values don't map to the in-game colour.
-- **Game screenshots** can be added to a pet's gallery.
-- **Sharing.** Shared pets now carry their look, mutated genes and parents, and community pets you import keep them.
-- **Backups** include looks, mutated genes and stable reads.
-- **Live import fixed.** Saving a genome in game imports it right away again, without clicking sync.
-- **Sharing a pet with more than 27 tags** no longer fails.
-- Quickstart has a new step, "Read Your Stable from the Game".
+- **Names read through OCR slips.** A name now matches even when the screen reader mixes up look-alike characters, such as 5 and S ("5int" read as "Sint") or 1, I and l ("44I3" read as "4413"). It also matches when a letter is lost at the start or a stray character turns up at the end.
+- **Matched by what is on screen, not just the text.** The app now scores each of your pets' names against everything the reader saw, not only the single reading it settled on. When the reader saw a 5 at all, "5int" still matches, and two pets whose names differ only in "F" and "M" are told apart.
+- **Look-alike names told apart by the rest of the read.** When names alone don't settle it, the app also uses the gender symbol on the panel, a pregnancy, the breed, the parents, the attributes and the Genetics window's grid. A grid that is one pet's genes settles it on its own, and the app no longer reports "124 genes differ" because it compared the wrong pet.
+- **Asks when it can't tell.** If several pets still fit, the dialog asks which one it is instead of guessing.
+- **Add from screen** offers the Genetics window's reading of the name when it differs from the panel's, warns about look-alike characters, and stores the gender shown on the panel.
 
 Read stable has been tested on Windows. It has not yet been tested on macOS or Linux.
