@@ -283,7 +283,8 @@ export function loadTemplates(assetsDir) {
   /** @type {Templates} */
   const templates = new Map();
   for (const species of readdirSync(assetsDir, { withFileTypes: true })) {
-    if (!species.isDirectory()) continue;
+    // `assets/impacts/` holds published study results, not gene templates.
+    if (!species.isDirectory() || species.name === 'impacts') continue;
     const dir = resolve(assetsDir, species.name);
     for (const file of readdirSync(dir).filter((f) => f.endsWith('.json'))) {
       const genes = /** @type {({ gene: string } & TemplateGene)[]} */ (

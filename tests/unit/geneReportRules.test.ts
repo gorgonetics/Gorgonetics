@@ -15,7 +15,8 @@ import { EFFECT_ATTRIBUTES, TEMPLATE_SPECIES } from '#lib/types/index.js';
 const RULES = readFileSync(resolve('firestore.rules'), 'utf-8');
 const ASSETS = resolve('assets');
 const ASSET_SPECIES = readdirSync(ASSETS)
-  .filter((d) => statSync(resolve(ASSETS, d)).isDirectory())
+  // `assets/impacts/` holds published study results, not gene templates.
+  .filter((d) => d !== 'impacts' && statSync(resolve(ASSETS, d)).isDirectory())
   .sort();
 
 function quoted(text: string): string[] {

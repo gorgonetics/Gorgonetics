@@ -1,0 +1,77 @@
+name: Gene impacts
+
+# Rerun the study over the community catalogue and propose the result as a
+# PR against assets/impacts/. Run by hand before a release; the release then
+# bundles whatever is on main. See tests/impacts/publish.impacts.ts and
+# docs/design/published-gene-impacts-v1.md.
+#
+# Reads the public catalogue: no secrets needed. Costs about one Firestore
+# read per catalogue entry.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: gene-impacts
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the study
+        env:
+          IMPACTS_SUMMARY: ${{ runner.temp }}/impacts-summary.md
+        run: |
+          pnpm impacts:publish
+          cat "$IMPACTS_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open a PR if anything changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUMMARY: ${{ runner.temp }}/impacts-summary.md
+        run: |
+          set -euo pipefail
+          if [[ -z "$(git status --porcelain -- assets/impacts)" ]]; then
+            echo "No published value changed; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          BRANCH="gene-impacts/${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add assets/impacts
+          git commit -m "Gene impacts: refresh the published values"
+          git push origin "$BRANCH"
+          {
+            echo "Produced by the **Gene impacts** workflow ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})) from the community catalogue, minus \`assets/impacts/excluded.json\`."
+            echo
+            cat "$SUMMARY"
+            echo
+            echo "PRs opened by this workflow do not trigger CI on their own; push a commit or rerun checks if you need them."
+          } > "$RUNNER_TEMP/pr-body.md"
+          gh pr create --base "${GITHUB_REF_NAME}" --head "$BRANCH" \
+            --title "Gene impacts: refresh the published values" \
+            --body-file "$RUNNER_TEMP/pr-body.md" \
+            || echo "::warning::Could not open the PR (is 'Allow GitHub Actions to create pull requests' on?). Branch $BRANCH is pushed; open it by hand."

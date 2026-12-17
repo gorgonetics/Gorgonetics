@@ -122,6 +122,10 @@ jobs:
 
           HORSE_COUNT=$(find "$STAGE/assets/horse" -maxdepth 1 -name '*.json' | wc -l | tr -d ' ')
           BEEWASP_COUNT=$(find "$STAGE/assets/beewasp" -maxdepth 1 -name '*.json' | wc -l | tr -d ' ')
+          # Published gene impacts (assets/impacts/<species>.json); see
+          # docs/design/published-gene-impacts-v1.md. excluded.json is the
+          # list of catalogue entries the run left out, not a species file.
+          IMPACT_FILES=$(find "$STAGE/assets/impacts" -maxdepth 1 -name '*.json' ! -name 'excluded.json' -exec basename {} \; 2>/dev/null | sort | sed 's/.*/"assets\/impacts\/&"/' | paste -sd, - || true)
 
           cat > "$STAGE/MANIFEST.json" <<EOF
           {
@@ -134,6 +138,11 @@ jobs:
             },
             "format": {
               "fields": ["gene", "effectDominant", "effectRecessive", "appearance", "breed", "notes"]
+            },
+            "impacts": {
+              "schema": 1,
+              "files": [${IMPACT_FILES}],
+              "excluded": "assets/impacts/excluded.json"
             },
             "source": "https://github.com/${{ github.repository }}/tree/${TAG}/assets"
           }
