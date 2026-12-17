@@ -58,7 +58,7 @@
     "vitest": "^4.1.10"
   },
   "dependencies": {
-    "@lucide/svelte": "^1.77.0",
+    "@lucide/svelte": "^1.91.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
