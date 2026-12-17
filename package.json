@@ -51,7 +51,7 @@
     "firebase-admin": "^14.5.1",
     "firebase-tools": "^15.34.1",
     "jsdom": "^30.0.1",
-    "svelte": "^5.57.2",
+    "svelte": "^5.60.2",
     "svelte-check": "^4.7.8",
     "typescript": "^6.0.3",
     "vite": "^8.3.0",
