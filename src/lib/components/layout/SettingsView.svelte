@@ -7,6 +7,8 @@ import type { Update } from '@tauri-apps/plugin-updater';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import DetailOverlay from '#lib/components/shared/DetailOverlay.svelte';
 import { detectPlatform, getDefaultGameFolder } from '#lib/services/gameImport.js';
+import { USE_PUBLISHED_IMPACTS_KEY } from '#lib/services/publishedImpactsService.js';
+import { publishedImpactsToggled } from '#lib/services/studyService.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
 import { HORSE_BREEDS } from '#lib/types/index.js';
 import { isTauri } from '#lib/utils/environment.js';
@@ -83,6 +85,12 @@ function setTheme(value: string) {
 async function toggleSetting(key: string) {
   const current = $settings[key];
   await settingsActions.update(key, !current);
+}
+
+async function togglePublishedImpacts() {
+  await toggleSetting(USE_PUBLISHED_IMPACTS_KEY);
+  // After the write: the tables rebuilt on the next read must see the new value.
+  publishedImpactsToggled();
 }
 
 async function checkForUpdates() {
@@ -189,6 +197,32 @@ async function installUpdate() {
               {/each}
             </select>
           </div>
+        </div>
+
+        <div class="settings-section">
+          <h4>Study</h4>
+
+          <label class="setting-row">
+            <div class="setting-info">
+              <span class="setting-name">Use published gene impacts</span>
+              <span class="setting-desc">
+                Effect sizes worked out from the whole community catalogue ship with each release. They fill in the
+                sizes your own study has not found, and take precedence where both exist. Turn off to rely on your own
+                study alone.
+              </span>
+            </div>
+            <button
+              class="toggle"
+              class:toggle-on={$settings[USE_PUBLISHED_IMPACTS_KEY] !== false}
+              onclick={togglePublishedImpacts}
+              role="switch"
+              aria-label="Use published gene impacts"
+              aria-checked={$settings[USE_PUBLISHED_IMPACTS_KEY] !== false}
+              data-testid="setting-published-impacts"
+            >
+              <span class="toggle-thumb"></span>
+            </button>
+          </label>
         </div>
 
         <div class="settings-section">

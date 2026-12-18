@@ -57,6 +57,13 @@ import {
   type ParsedGeneRecord,
 } from '#lib/services/geneService.js';
 import { getAllPets, localPetsAdded, localPetsRevision } from '#lib/services/petService.js';
+import {
+  bumpPublishedImpactsRevision,
+  bundledImpacts,
+  publishedImpactsEnabled,
+  publishedImpactsFor,
+  publishedImpactsRevision,
+} from '#lib/services/publishedImpactsService.js';
 import { listGenomes, listPets } from '#lib/services/shareService.js';
 import { corpusLoci } from '#lib/services/studyCorpus.js';
 import { GeneType, type Pet, type SharedPet } from '#lib/types/index.js';
@@ -65,6 +72,7 @@ import {
   buildAttributeMagnitudes,
   EMPTY_MAGNITUDES,
   withAssumedSplits,
+  withPublishedMagnitudes,
 } from '#lib/utils/attributePoints.js';
 import {
   type AttributeStudy,
@@ -81,6 +89,7 @@ import { isSwingGene } from '#lib/utils/geneAnalysis.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import { encodeLoci, storedGenomeEntries } from '#lib/utils/lociCodec.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
+import { type PublishedDispute, publishedDisputes } from '#lib/utils/publishedImpacts.js';
 import { ATTRIBUTE_KEYS, carriesReadings, dedupeLatest } from '#lib/utils/sharedPet.js';
 import { now } from '#lib/utils/timestamp.js';
 import { parseStructuredPetName } from './nameParser.js';
@@ -1030,7 +1039,7 @@ async function studyFingerprint(species: string): Promise<string> {
   // drops a `WHERE` it cannot parse rather than failing — so a fingerprint
   // built by the database would be constant there and silently serve a stale
   // table to every test.
-  const [pets, cached, genes, confirmations] = await Promise.all([
+  const [pets, cached, genes, confirmations, published] = await Promise.all([
     db.select<Array<Record<string, unknown>>>(
       `SELECT id, species, attributes_measured, breed, content_hash, use_for_studies, stabled, loci, loci_layout, ${ATTRIBUTE_KEYS.join(', ')} FROM pets`,
     ),
@@ -1044,6 +1053,10 @@ async function studyFingerprint(species: string): Promise<string> {
     db.select<Array<Record<string, unknown>>>(
       'SELECT species, gene, expression, attribute, sign FROM gene_confirmations',
     ),
+    // The published values are laid into the table, so the file and the
+    // switch are inputs too. Which entries apply follows from the file and
+    // the gene rows already summarised here.
+    (async () => ((await publishedImpactsEnabled()) ? ((await bundledImpacts(normalized))?.hash ?? 'none') : 'off'))(),
   ]);
 
   const line = (row: Record<string, unknown>, keys: readonly string[]) =>
@@ -1094,6 +1107,7 @@ async function studyFingerprint(species: string): Promise<string> {
         'breed',
       ]),
       summarise(confirmations, 'species', ['gene', 'expression', 'attribute', 'sign']),
+      `published:${published}`,
     ].join('|'),
   );
 }
@@ -1184,7 +1198,7 @@ interface MagnitudeEntry {
  * magnitude solved before a slot was re-pointed would be applied to whatever
  * attribute that slot names now — a wrong number, not a missing one.
  */
-const stamp = () => `${localPetsRevision()}:${geneDeclarationsRevision()}`;
+const stamp = () => `${localPetsRevision()}:${geneDeclarationsRevision()}:${publishedImpactsRevision()}`;
 
 const magnitudeCache = new Map<string, MagnitudeEntry>();
 
@@ -1274,8 +1288,11 @@ export async function attributeMagnitudesFor(species: string): Promise<Attribute
       if (stored) return stored;
     }
     // Through the run cache, so the Study tab reuses a solve Breed paid for.
-    const run = await studyRunFor(normalized);
-    const built = buildAttributeMagnitudes(run.studies);
+    const [run, published] = await Promise.all([studyRunFor(normalized), publishedImpactsFor(normalized)]);
+    // Published values first, the player's own study for the rest.
+    const built = published
+      ? withPublishedMagnitudes(run.studies, published.applicable)
+      : buildAttributeMagnitudes(run.studies);
     // The solve is deliberately slow, and an input can move while it runs —
     // an exclusion toggled and toggled back, say. Storing it under the
     // fingerprint taken beforehand would tag this table with inputs it was
@@ -1364,7 +1381,11 @@ export function studyInputsKey(species: string): string {
 /** Load everything the impact lens needs for one species (or a `studyInputsKey`). */
 export async function loadGeneImpact(speciesOrKey: string): Promise<GeneImpactData> {
   const species = normalizeSpecies(speciesOrKey.split('|')[0]);
-  const [parsed, scoring] = await Promise.all([getParsedGenesCached(species), attributeMagnitudesFor(species)]);
+  const [parsed, scoring, published] = await Promise.all([
+    getParsedGenesCached(species),
+    attributeMagnitudesFor(species),
+    publishedImpactsFor(species),
+  ]);
   const swingGenes = new Set(
     Object.entries(parsed)
       .filter(([, gd]) =>
@@ -1375,6 +1396,46 @@ export async function loadGeneImpact(speciesOrKey: string): Promise<GeneImpactDa
       )
       .map(([geneId]) => geneId),
   );
-  const magnitudes = withAssumedSplits(scoring, swingGenes);
+  const display = withAssumedSplits(scoring, swingGenes);
+  const magnitudes =
+    published && published.applicable.points.size > 0
+      ? { ...display, published: new Set(published.applicable.points.keys()) }
+      : display;
   return { species, parsed, magnitudes, studyFailed: failedStudies.has(species) };
+}
+
+/**
+ * The player switched the published values on or off. Every table built
+ * with the old answer is dropped, and views keyed on `studyInputsKey`
+ * reload.
+ */
+export function publishedImpactsToggled(): void {
+  bumpPublishedImpactsRevision();
+  clearAttributeMagnitudesCache();
+}
+
+/** What the Study tab shows about the published values next to a run. */
+export interface PublishedImpactsSummary {
+  /** When the bundled file was produced, and from how many animals. */
+  generatedAt: string;
+  animals: number;
+  /** Values in force, as `slotKey` to the published value (a swing's gap on its recessive key). */
+  values: ReadonlyMap<string, number>;
+  /** Entries whose gene declaration has changed since, so not applied. */
+  retired: number;
+  /** Local findings that disagree with a published value. */
+  disputes: PublishedDispute[];
+}
+
+/** `null` when the published values are switched off or this build has none. */
+export async function publishedImpactsSummary(species: string, run: StudyRun): Promise<PublishedImpactsSummary | null> {
+  const published = await publishedImpactsFor(normalizeSpecies(species));
+  if (!published) return null;
+  return {
+    generatedAt: published.file.generatedAt,
+    animals: published.file.source.used,
+    values: published.applicable.values,
+    retired: published.applicable.retired.length,
+    disputes: publishedDisputes(run.studies, published.applicable),
+  };
 }

@@ -24,6 +24,9 @@ const SETTING_DEFAULTS: Record<string, unknown> = {
   // it is a workspace preference — how much of the window this player wants
   // spent on evidence rather than findings — not a per-visit choice.
   'study.evidenceWidth': 300,
+  // Lay the published gene impacts shipped with the app under the player's
+  // own study. See publishedImpactsService.ts.
+  'study.usePublishedImpacts': true,
   // Pets whose stored attributes the player chose to keep over their
   // structured name, as pet id -> the name at the time. Renaming the pet
   // brings the disagreement back, since the new name is a new claim.

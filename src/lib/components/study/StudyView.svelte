@@ -1,10 +1,13 @@
 <script lang="ts">
 import { getAllAttributeNames } from '#lib/services/configService.js';
+import { USE_PUBLISHED_IMPACTS_KEY } from '#lib/services/publishedImpactsService.js';
 import {
   confirmGeneDeclaration,
   isCommunitySubject,
   listExcludedSubjects,
   namesForSubjects,
+  type PublishedImpactsSummary,
+  publishedImpactsSummary,
   type RefreshProgress,
   refreshStudyCorpus,
   STUDYABLE_SPECIES,
@@ -244,6 +247,35 @@ const studies = $derived(run ? inNamingOrder(run.studies, species) : []);
 const current = $derived(studies.find((s) => s.attribute === attribute) ?? studies[0]);
 const splits = $derived(run ? swingSplits(run.studies) : new Map());
 
+/**
+ * The published values shipped with the app, next to this run: how many are
+ * in force and where the player's own findings disagree with them. Read
+ * again when the run changes or the setting is switched; the run itself
+ * does not depend on them.
+ */
+let published = $state<PublishedImpactsSummary | null>(null);
+$effect(() => {
+  const enabled = $settings[USE_PUBLISHED_IMPACTS_KEY];
+  const forRun = run;
+  const target = species;
+  if (!forRun || !target) {
+    published = null;
+    return;
+  }
+  let cancelled = false;
+  void enabled;
+  publishedImpactsSummary(target, forRun)
+    .then((summary) => {
+      if (!cancelled) published = summary;
+    })
+    .catch(() => {
+      if (!cancelled) published = null;
+    });
+  return () => {
+    cancelled = true;
+  };
+});
+
 const coverage = $derived(run && run.totals.slots > 0 ? Math.round((run.totals.found / run.totals.slots) * 100) : 0);
 const accuracy = $derived(
   run && run.validation.tested > 0 ? (100 * run.validation.exact) / run.validation.tested : null,
@@ -299,7 +331,7 @@ const suspects = $derived.by(() => {
  * time, picked from this list — built fresh each render so a panel that
  * empties out (e.g. every doubt gets confirmed) drops off it.
  */
-type EvidenceId = 'doubts' | 'suspects' | 'misrecorded' | 'excluded';
+type EvidenceId = 'doubts' | 'suspects' | 'misrecorded' | 'excluded' | 'published';
 const evidenceSections = $derived(
   (
     [
@@ -307,6 +339,7 @@ const evidenceSections = $derived(
       { id: 'suspects', label: 'Suspect readings', count: suspects.length },
       { id: 'misrecorded', label: 'Mis-recorded', count: run?.suspects.length ?? 0 },
       { id: 'excluded', label: 'Excluded', count: excluded.length },
+      { id: 'published', label: 'Unlike published', count: published?.disputes.length ?? 0 },
     ] satisfies Array<{ id: EvidenceId; label: string; count: number }>
   ).filter((s) => s.count > 0),
 );
@@ -430,9 +463,23 @@ async function solve(target: string): Promise<void> {
 		<header class="summary">
 			<div class="stat">
 				<span class="stat-value">{coverage}%</span>
-				<span class="stat-label">of effects known</span>
+				<!-- Next to the published values this is the player's own study,
+				     and must not read as everything the app knows. -->
+				<span class="stat-label">{published ? 'found by your study' : 'of effects known'}</span>
 				<span class="stat-detail">{run.totals.found} of {run.totals.slots}</span>
 			</div>
+			{#if published}
+				<div class="stat" data-testid="study-published">
+					<span class="stat-value">{published.values.size}</span>
+					<span class="stat-label">published values</span>
+					<!-- Shipped with the app and used for breeding ahead of this
+					     study's own findings; see Settings to turn them off. -->
+					<span class="stat-detail"
+						>from {published.animals.toLocaleString()} community animals, {published.generatedAt.slice(0, 10)}{#if published.retired > 0}; {published.retired}
+							set aside by gene edits{/if}</span
+					>
+				</div>
+			{/if}
 			<div class="stat">
 				<span class="stat-value">{run.totals.direct}</span>
 				<span class="stat-label">observed directly</span>
@@ -522,6 +569,11 @@ async function solve(target: string): Promise<void> {
 					No {species} in your stable can be studied yet. An animal needs a fully revealed genome
 					and a name carrying its attribute readings.
 				</p>
+				{#if published && published.values.size > 0}
+					<p class="state-text">
+						Breeding still uses the {published.values.size} published gene impacts that ship with the app.
+					</p>
+				{/if}
 			</div>
 		{:else}
 			<div class="body">
@@ -564,7 +616,13 @@ async function solve(target: string): Promise<void> {
 						/>
 					{:else if current}
 						<StudyBaselines baselines={current.baselines} />
-						<StudyFindingsTable findings={current.findings} {names} slots={current.slots} {splits} />
+						<StudyFindingsTable
+							findings={current.findings}
+							{names}
+							slots={current.slots}
+							{splits}
+							published={published?.values}
+						/>
 					{/if}
 				</div>
 
@@ -746,6 +804,28 @@ async function solve(target: string): Promise<void> {
 									>
 										{busyRow === s.subjectId ? 'Saving…' : 'Stop using'}
 									</button>
+								</li>
+							{/each}
+						</ul>
+					</div>
+				{:else if evidenceSection === 'published' && published && published.disputes.length > 0}
+					<div class="panel published-panel" data-testid="study-published-disputes">
+						<h3>Unlike the published values</h3>
+						<p>
+							Your animals give a different size for these effects than the values published with the
+							app. Breeding uses the published value, which comes from the whole community catalogue. A
+							gap here usually means one of your records is off, but it can also mean the published value
+							is wrong; if your animals behind it are stabled and re-read correctly, report the gene.
+						</p>
+						<ul>
+							{#each published.disputes as d (`${d.gene}:${d.expression}`)}
+								<li>
+									<span class="doubt-gene">{d.gene}</span>
+									<span class="doubt-claim">
+										{d.swing ? 'swing' : d.expression} {d.attribute}: yours {d.local > 0 ? '+' : ''}{d.local}, published
+										{d.published > 0 ? '+' : ''}{d.published}
+										<span class="muted">({d.support} agreeing{d.dissent > 0 ? `, ${d.dissent} not` : ''})</span>
+									</span>
 								</li>
 							{/each}
 						</ul>
@@ -1202,6 +1282,10 @@ async function solve(target: string): Promise<void> {
 		color: var(--text-secondary);
 		width: 5rem;
 		flex-shrink: 0;
+	}
+
+	.published-panel .muted {
+		color: var(--text-muted);
 	}
 
 	.doubt-claim {
