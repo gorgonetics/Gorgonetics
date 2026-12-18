@@ -1336,6 +1336,28 @@ describe('pinned values', () => {
     expect(study.pinned).toBe(0);
   });
 
+  it('skips pairs the pinned values already explain, and still checks the rest against them', () => {
+    const all = (over: Record<string, number>) =>
+      Object.fromEntries(temperament.map((slot) => [slotKey(slot), over[slotKey(slot)] ?? 0]));
+    const options = { pinned: pinned(all({ '14B4:dominant': 5 }), { Kurbone: 40 }) };
+    const a = horse('a', base(), { temperament: 40 });
+    const b = horse('b', base({ '14B4': 'D' }), { temperament: 45 });
+    // Both readings are what the pinned values add up to: nothing to test.
+    const settled = studyAttribute([a, b], 'temperament', temperament, options);
+    expect(settled.validation.tested).toBe(0);
+    expect(settled.pinnedDisputes).toEqual([]);
+
+    // A misread animal still meets every settled one.
+    const study = studyAttribute(
+      [a, b, horse('m', base({ '14B4': 'D' }), { temperament: 47 })],
+      'temperament',
+      temperament,
+      options,
+    );
+    expect(study.pinnedDisputes).toEqual([expect.objectContaining({ gene: '14B4', pinned: 5, observed: 7 })]);
+    expect(study.contradictions.map((c) => c.subjectId)).toContain('m');
+  });
+
   it('ignores a base measured with other swing genes folded in', () => {
     const subjects = [
       horse('k', base({ '14B4': 'D' }), { temperament: 45 }),

@@ -845,12 +845,17 @@ function buildEquations(
   slots: SlotIndex,
   nextId: () => number,
   built: Array<readonly [number, number]>,
+  settled: Uint8Array | null = null,
 ): Equation[] {
   const equations: Equation[] = [];
   for (let i = 0; i < observations.length; i++) {
     const a = observations[i];
+    const aSettled = settled !== null && settled[a.at] === 1;
     for (let j = i + 1; j < observations.length; j++) {
       const b = observations[j];
+      // Two animals the pinned values already explain: their equation has
+      // no unknown and holds by construction, so it could only re-check them.
+      if (aSettled && settled[b.at] === 1) continue;
       // The equation's size is the number of slots the two differ in, so the
       // bit count decides the pair before any terms are built.
       const distance = differing(a.bits, b.bits, maxDistance);
@@ -864,6 +869,56 @@ function buildEquations(
     }
   }
   return equations;
+}
+
+/**
+ * Animals whose reading the pinned values explain exactly, by position in
+ * the pooled observations; null when nothing is pinned.
+ *
+ * An animal is settled when every slot it carries is pinned, its baseline
+ * group's base is pinned (against the same folded swing genes), and the sum
+ * of those is its reading. Any pair of two such animals writes an equation
+ * with nothing unknown that the pinned values already satisfy: it can
+ * neither find a magnitude nor dispute one, so the first pass skips it. A
+ * pair with one unsettled animal is still built, so a new or misread animal
+ * is checked against every settled one.
+ */
+function settledObservations(
+  observations: readonly Observation[],
+  attribute: string,
+  attributeSlots: readonly EffectSlot[],
+  pinned: StudyOptions['pinned'],
+): Uint8Array | null {
+  if (!pinned?.bases || pinned.slots.size === 0) return null;
+  const folded = attributeSlots
+    .filter((slot) => slot.swing)
+    .map((slot) => slot.gene)
+    .sort();
+  const baseOf = new Map<string, number | undefined>();
+  const absoluteBase = (group: string): number | undefined => {
+    if (baseOf.has(group)) return baseOf.get(group);
+    const entry = pinned.bases?.get(`${attribute}\u0000${group}`);
+    const theirs = entry ? [...entry.folded].sort() : [];
+    const value =
+      entry && theirs.length === folded.length && theirs.every((g, i) => g === folded[i]) ? entry.value : undefined;
+    baseOf.set(group, value);
+    return value;
+  };
+  const settled = new Uint8Array(observations.length);
+  for (const o of observations) {
+    let sum = absoluteBase(o.subject.baselineGroup ?? o.subject.breed);
+    if (sum === undefined) continue;
+    for (const key of o.active) {
+      const magnitude = pinned.slots.get(key);
+      if (magnitude === undefined) {
+        sum = undefined;
+        break;
+      }
+      sum += magnitude;
+    }
+    if (sum === o.value) settled[o.at] = 1;
+  }
+  return settled;
 }
 
 /**
@@ -1154,8 +1209,9 @@ export function studyAttribute(
   const nextId = (): number => equationCount++;
   const firstPass: Array<readonly [number, number]> = [];
   const equations: Equation[] = [];
+  const settled = settledObservations(pooled, attribute, attributeSlots, options.pinned);
   for (const observations of byBreed.values())
-    equations.push(...buildEquations(observations, maxDistance, slotIndex, nextId, firstPass));
+    equations.push(...buildEquations(observations, maxDistance, slotIndex, nextId, firstPass, settled));
   // Equations with an unknown left, in `equations` order. Slots are only ever
   // solved, never unsolved, so an equation with none left can never offer a
   // candidate or a row again: the rounds skip it rather than re-walk it.

@@ -64,6 +64,8 @@ A pinned value is taken as true, as a confirmed declaration is: single-differenc
 
 On the live catalogue (2026-12-18, 1,109 horses, with `excluded.json`): 821 slots pinned, no disputes, no contradictions, 153,458 of 153,458 held-out predictions exact.
 
+Pairs the pinned values already explain are skipped. An animal is *settled* for an attribute when every slot it carries is pinned, its group's base is published (with the same folded swing genes), and their sum is its reading. A pair of two settled animals writes an equation with nothing unknown that the pinned values satisfy, so the first pass does not build it; a pair with one unsettled animal still is, so a new or misread animal meets every settled one. No list of checked animals is shipped: the app recognizes them by their readings. On the live horse corpus this took the solve from about 470 ms to about 150 ms; validation then counts only the pairs that test something.
+
 Not done: an exact base would also make a single animal an equation on its own (value minus base = its effects), which would help a player with one animal per breed. The solver's votes, witnesses and blame are all built around pairs, so that is left for a separate change.
 
 ## 5. Open points
