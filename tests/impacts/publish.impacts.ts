@@ -74,6 +74,11 @@ it('publishes the settled gene impacts', async () => {
   await runMigrations();
   await refreshGeneTemplatesIfChanged();
   await backfillParsedGeneEffectsIfNeeded();
+  // Solve everything from the catalogue: with the published values on, the
+  // study would take last release's file as known and never re-test it.
+  const { setSetting } = await import('#lib/services/settingsService.js');
+  const { USE_PUBLISHED_IMPACTS_KEY } = await import('#lib/services/publishedImpactsService.js');
+  await setSetting(USE_PUBLISHED_IMPACTS_KEY, false);
 
   const generatedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const summaries: string[] = [];

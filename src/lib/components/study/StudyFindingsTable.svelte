@@ -17,15 +17,11 @@ interface Props {
   slots: number;
   /** Assumed splits of swing findings, by gene. See `swingSplits`. */
   splits?: ReadonlyMap<string, SwingSplit>;
-  /**
-   * Published values in force, by `gene:expression` (a swing's gap on its
-   * recessive key). A finding that matches is marked; one that differs shows
-   * the published value, which is the one breeding uses.
-   */
-  published?: ReadonlyMap<string, number>;
+  /** Slots of this attribute taken from the published values, so not in `findings`. */
+  pinned?: number;
 }
 
-const { findings, names, slots, splits = new Map(), published = new Map() }: Props = $props();
+const { findings, names, slots, splits = new Map(), pinned = 0 }: Props = $props();
 
 let expanded = $state<string | null>(null);
 
@@ -98,7 +94,19 @@ function subject(id: string): string {
 </script>
 
 <div class="findings" data-testid="study-findings">
-	{#if findings.length === 0}
+	{#if pinned > 0}
+		<p class="pinned-note" data-testid="study-pinned-note">
+			{pinned} of {slots} effects come from the published values and are taken as known, not re-derived. Below is
+			what your animals add.
+		</p>
+	{/if}
+	{#if findings.length === 0 && pinned > 0}
+		<p class="empty">
+			{pinned === slots
+				? 'Every effect of this attribute is published.'
+				: `Your animals have not pinned any of the other ${slots - pinned} effects yet.`}
+		</p>
+	{:else if findings.length === 0}
 		<p class="empty">
 			None of this attribute's {slots} effects is pinned yet. A magnitude is only known once two animals
 			differ at exactly one of its genes — or once every other gene in a wider pair is already known.
@@ -148,17 +156,7 @@ function subject(id: string): string {
 									data-testid="study-swing-split"
 									title="Assumed, not measured: every other known positive on this chromosome is {signed(Math.max(split.recessive, split.dominant))} ({split.peers} findings). Recessive {signed(split.recessive)}, dominant {signed(split.dominant)}."
 								>{signed(split.recessive)}&thinsp;/&thinsp;{signed(split.dominant)}</span
-								>{/if}{/if}{#if published.has(key(finding))}{@const value = published.get(key(finding)) ?? 0}{#if value === finding.magnitude}<span
-										class="published-mark"
-										data-testid="study-published-match"
-										title="Matches the published value that ships with the app."
-									>&nbsp;✓</span
-									>{:else}<span
-										class="published-mark differs"
-										data-testid="study-published-differs"
-										title="The published value is {signed(value)}, and breeding uses that. Your animals give {signed(finding.magnitude)}."
-									>&nbsp;pub. {signed(value)}</span
-									>{/if}{/if}
+								>{/if}{/if}
 						</td>
 						<td>
 							<!-- A direct finding is read straight off a pair; a derived one
@@ -393,14 +391,10 @@ function subject(id: string): string {
 		color: var(--text-secondary);
 	}
 
-	.published-mark {
+	.pinned-note {
+		margin: 0 0 0.5rem;
 		color: var(--text-muted);
-		font-weight: normal;
 		font-size: 0.85em;
-	}
-
-	.published-mark.differs {
-		color: var(--warning-text);
 	}
 
 	.joint {

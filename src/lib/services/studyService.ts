@@ -79,6 +79,7 @@ import {
   buildEffectSlots,
   type EffectSlot,
   type Expression,
+  type PinnedDispute,
   type StudyOptions,
   type StudySubject,
   slotKey,
@@ -89,7 +90,6 @@ import { isSwingGene } from '#lib/utils/geneAnalysis.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import { encodeLoci, storedGenomeEntries } from '#lib/utils/lociCodec.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
-import { type PublishedDispute, publishedDisputes } from '#lib/utils/publishedImpacts.js';
 import { ATTRIBUTE_KEYS, carriesReadings, dedupeLatest } from '#lib/utils/sharedPet.js';
 import { now } from '#lib/utils/timestamp.js';
 import { parseStructuredPetName } from './nameParser.js';
@@ -477,6 +477,16 @@ function eligibility(
   return null;
 }
 
+/** The published values for a species, as the solver's `pinned` option; `undefined` when off or absent. */
+async function pinnedFromPublished(species: string): Promise<StudyOptions['pinned']> {
+  const published = await publishedImpactsFor(normalizeSpecies(species));
+  if (!published) return undefined;
+  const bases = new Map<string, { value: number; folded: readonly string[] }>();
+  for (const base of published.file.bases)
+    bases.set(`${base.attribute}\u0000${base.breed}`, { value: base.value, folded: base.folded ?? [] });
+  return { slots: published.applicable.values, bases };
+}
+
 /** Load the corpus and solve every attribute for one species. */
 export async function runAttributeStudy(
   species: string,
@@ -496,8 +506,12 @@ export async function runAttributeStudy(
     requiredGenes: options.requiredGenes ?? new Set(slots.map((slot) => slot.gene)),
   });
   const confirmedSlots = options.confirmedSlots ?? (await liveGeneConfirmations(species, slots));
+  // The published values are taken as known, so the solve spends itself on
+  // what they leave open. Those whose declaration has changed were already
+  // retired by `publishedImpactsFor`.
+  const pinned = options.pinned ?? (await pinnedFromPublished(species));
   const loaded = performance.now();
-  const studies = studyAll(corpus.subjects, slots, { ...options, confirmedSlots });
+  const studies = studyAll(corpus.subjects, slots, { ...options, confirmedSlots, ...(pinned ? { pinned } : {}) });
   const solvedAt = performance.now();
   console.info(
     `study ${normalizeSpecies(species)}: load ${Math.round(loaded - started)} ms, solve ${Math.round(solvedAt - loaded)} ms, ${corpus.subjects.length} subjects`,
@@ -1007,7 +1021,7 @@ export async function liveGeneConfirmations(
  * eligibility rules in `loadStudyCorpus`, or the shape `persistMagnitudes`
  * writes all count as changing the solve.
  */
-const SOLVER_VERSION = 6;
+const SOLVER_VERSION = 7;
 
 /**
  * A durable fingerprint of everything the solve depends on.
@@ -1423,8 +1437,8 @@ export interface PublishedImpactsSummary {
   values: ReadonlyMap<string, number>;
   /** Entries whose gene declaration has changed since, so not applied. */
   retired: number;
-  /** Local findings that disagree with a published value. */
-  disputes: PublishedDispute[];
+  /** Published values the player's own single-difference pairs read differently. */
+  disputes: PinnedDispute[];
 }
 
 /** `null` when the published values are switched off or this build has none. */
@@ -1436,6 +1450,6 @@ export async function publishedImpactsSummary(species: string, run: StudyRun): P
     animals: published.file.source.used,
     values: published.applicable.values,
     retired: published.applicable.retired.length,
-    disputes: publishedDisputes(run.studies, published.applicable),
+    disputes: run.studies.flatMap((study) => study.pinnedDisputes),
   };
 }

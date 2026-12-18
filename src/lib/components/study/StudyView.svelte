@@ -472,8 +472,8 @@ async function solve(target: string): Promise<void> {
 				<div class="stat" data-testid="study-published">
 					<span class="stat-value">{published.values.size}</span>
 					<span class="stat-label">published values</span>
-					<!-- Shipped with the app and used for breeding ahead of this
-					     study's own findings; see Settings to turn them off. -->
+					<!-- Shipped with the app and taken as known by this study, which
+					     only solves what they leave open; see Settings to turn them off. -->
 					<span class="stat-detail"
 						>from {published.animals.toLocaleString()} community animals, {published.generatedAt.slice(0, 10)}{#if published.retired > 0}; {published.retired}
 							set aside by gene edits{/if}</span
@@ -590,7 +590,7 @@ async function solve(target: string): Promise<void> {
 								}}
 							>
 								{study.attribute}
-								<span class="attr-count">{study.findings.length}/{study.slots}</span>
+								<span class="attr-count">{study.findings.length + study.pinned}/{study.slots}</span>
 							</button>
 						{/each}
 						<button
@@ -620,8 +620,8 @@ async function solve(target: string): Promise<void> {
 							findings={current.findings}
 							{names}
 							slots={current.slots}
+							pinned={current.pinned}
 							{splits}
-							published={published?.values}
 						/>
 					{/if}
 				</div>
@@ -812,18 +812,19 @@ async function solve(target: string): Promise<void> {
 					<div class="panel published-panel" data-testid="study-published-disputes">
 						<h3>Unlike the published values</h3>
 						<p>
-							Your animals give a different size for these effects than the values published with the
-							app. Breeding uses the published value, which comes from the whole community catalogue. A
-							gap here usually means one of your records is off, but it can also mean the published value
-							is wrong; if your animals behind it are stabled and re-read correctly, report the gene.
+							Pairs of your animals that differ only in this effect read a different size than the value
+							published with the app. The study takes the published value as known, so the animals
+							behind these pairs are listed under Suspect readings. Usually one of those records is off,
+							but the published value can be the wrong one: if the animals are stabled and re-read
+							correctly, report the gene.
 						</p>
 						<ul>
 							{#each published.disputes as d (`${d.gene}:${d.expression}`)}
 								<li>
 									<span class="doubt-gene">{d.gene}</span>
 									<span class="doubt-claim">
-										{d.swing ? 'swing' : d.expression} {d.attribute}: yours {d.local > 0 ? '+' : ''}{d.local}, published
-										{d.published > 0 ? '+' : ''}{d.published}
+										{d.swing ? 'swing' : d.expression} {d.attribute}: yours {d.observed > 0 ? '+' : ''}{d.observed}, published
+										{d.pinned > 0 ? '+' : ''}{d.pinned}
 										<span class="muted">({d.support} agreeing{d.dissent > 0 ? `, ${d.dissent} not` : ''})</span>
 									</span>
 								</li>

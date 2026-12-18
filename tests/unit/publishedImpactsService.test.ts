@@ -115,10 +115,27 @@ describe('published impacts in the scoring table', () => {
 
     const summary = await publishedImpactsSummary('horse', await studyRunFor('horse'));
     expect(summary?.disputes).toEqual([
-      expect.objectContaining({ gene: '01A1', expression: 'dominant', published: 3, local: 5 }),
+      expect.objectContaining({ gene: '01A1', expression: 'dominant', pinned: 3, observed: 5 }),
     ]);
     expect(summary?.values.size).toBe(2);
     expect(summary?.animals).toBe(1107);
+  });
+
+  it('is taken as known by the study, which solves what it leaves open', async () => {
+    // Both − None = 01A1 + 01A2 = 1. Alone that is two unknowns; with 01A1
+    // published at 3, 01A2 is −2.
+    await upload(name(41, 80, 'Both'), 'DDRR');
+    await upload(name(40, 80, 'None'), 'RRRR');
+    const run = await studyRunFor('horse');
+    const temperament = run.studies.find((s) => s.attribute === 'temperament');
+    expect(temperament?.pinned).toBe(1);
+    expect(temperament?.findings).toEqual([
+      expect.objectContaining({ gene: '01A2', expression: 'dominant', magnitude: -2 }),
+    ]);
+    const magnitudes = await attributeMagnitudesFor('horse');
+    expect(magnitudeOf(magnitudes, '01A1', 'dominant')).toBe(3);
+    expect(magnitudeOf(magnitudes, '01A2', 'dominant')).toBe(-2);
+    expect(coverageOf(magnitudes, 'Temperament').known).toBe(2);
   });
 
   it('is left out when the player switches it off, and back when switched on', async () => {

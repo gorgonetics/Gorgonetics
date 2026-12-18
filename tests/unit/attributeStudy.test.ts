@@ -1244,3 +1244,107 @@ describe('cross rounds over groups (#542)', () => {
     expect(blame.get('k1')).toBe(1);
   });
 });
+
+describe('pinned values', () => {
+  const pinned = (slots: Record<string, number>, bases?: Record<string, number>, folded: string[] = []) => ({
+    slots: new Map(Object.entries(slots)),
+    ...(bases && {
+      bases: new Map(Object.entries(bases).map(([key, value]) => [`temperament\u0000${key}`, { value, folded }])),
+    }),
+  });
+
+  it('takes them as known, so substitution reaches a slot no pair isolates', () => {
+    // c − a = 14B4 + 01A2 + 01A3 = 9. With nothing known that is three
+    // unknowns; with the first two pinned it is one.
+    const subjects = [
+      horse('a', base(), { temperament: 40 }),
+      horse('c', base({ '14B4': 'D', '01A2': 'D', '01A3': 'D' }), { temperament: 49 }),
+    ];
+    expect(studyAttribute(subjects, 'temperament', temperament).findings).toEqual([]);
+
+    const study = studyAttribute(subjects, 'temperament', temperament, {
+      pinned: pinned({ '14B4:dominant': 5, '01A2:dominant': -3 }),
+    });
+    expect(study.findings).toEqual([
+      expect.objectContaining({ gene: '01A3', expression: 'dominant', magnitude: 7, tier: 'derived' }),
+    ]);
+    expect(study.pinned).toBe(2);
+  });
+
+  it('never re-derives a pinned slot, and reports pairs that read it differently', () => {
+    const study = studyAttribute(
+      [horse('with', base({ '14B4': 'D' }), { temperament: 23 }), horse('without', base(), { temperament: 18 })],
+      'temperament',
+      temperament,
+      { pinned: pinned({ '14B4:dominant': 4 }) },
+    );
+    expect(study.findings).toEqual([]);
+    expect(study.pinnedDisputes).toEqual([
+      {
+        gene: '14B4',
+        expression: 'dominant',
+        attribute: 'temperament',
+        pinned: 4,
+        observed: 5,
+        support: 1,
+        dissent: 0,
+      },
+    ]);
+    // The pinned value is taken as true, so the pair's animals are the suspects.
+    expect(study.contradictions.map((c) => c.subjectId).sort()).toEqual(['with', 'without']);
+  });
+
+  it('reports nothing when the corpus agrees, and tests pinned values in validation', () => {
+    const study = studyAttribute(
+      [
+        horse('a', base(), { temperament: 40 }),
+        horse('b', base({ '14B4': 'D' }), { temperament: 45 }),
+        horse('c', base({ '14B4': 'D', '01A2': 'D' }), { temperament: 42 }),
+      ],
+      'temperament',
+      temperament,
+      { pinned: pinned({ '14B4:dominant': 5, '01A2:dominant': -3 }) },
+    );
+    expect(study.pinnedDisputes).toEqual([]);
+    expect(study.contradictions).toEqual([]);
+    // c − a differs at both pinned slots: an equation nothing was read off.
+    expect(study.validation.tested).toBeGreaterThan(0);
+    expect(study.validation.exact).toBe(study.validation.tested);
+  });
+
+  it('pins the gap between two breeds from their published bases', () => {
+    // k − p1 = 14B4 + gap. Unpinned that is two unknowns; with both bases
+    // published the gap is −20 and 14B4 falls out.
+    const subjects = [
+      horse('k', base({ '14B4': 'D' }), { temperament: 45 }),
+      horse('p1', base(), { temperament: 60 }, 'Paint'),
+      horse('p2', base({ '02C1': 'D' }), { temperament: 62 }, 'Paint'),
+    ];
+    const unpinned = studyAttribute(subjects, 'temperament', temperament);
+    expect(unpinned.findings.map((f) => f.gene)).not.toContain('14B4');
+
+    const study = studyAttribute(subjects, 'temperament', temperament, {
+      pinned: pinned({}, { Kurbone: 40, Paint: 60 }),
+    });
+    const byKey = new Map(study.findings.map((f) => [slotKey(f), f.magnitude]));
+    expect(byKey.get('14B4:dominant')).toBe(5);
+    expect(byKey.get('02C1:dominant')).toBe(2);
+    expect(study.baselines.offsets).toEqual([
+      expect.objectContaining({ breed: 'Kurbone', relativeTo: 'Paint', offset: -20 }),
+    ]);
+    // A base gap is not a gene effect.
+    expect(study.pinned).toBe(0);
+  });
+
+  it('ignores a base measured with other swing genes folded in', () => {
+    const subjects = [
+      horse('k', base({ '14B4': 'D' }), { temperament: 45 }),
+      horse('p1', base(), { temperament: 60 }, 'Paint'),
+      horse('p2', base({ '02C1': 'D' }), { temperament: 62 }, 'Paint'),
+    ];
+    const study = studyAttribute(subjects, 'temperament', temperament, {
+      pinned: pinned({}, { Kurbone: 40, Paint: 60 }, ['01A4']),
+    });
+    expect(study.findings.map((f) => f.gene)).not.toContain('14B4');
+  });
+});

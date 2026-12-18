@@ -383,11 +383,40 @@ export interface ValidationSuspect {
   offsets: Array<[number, number]>;
 }
 
+/**
+ * A pinned value the player's own animals contradict.
+ *
+ * Only single-difference pairs are compared: they read a slot's value with
+ * nothing else in the way. Wider disagreement shows in `validation`, which
+ * predicts with pinned values like any other known one.
+ */
+export interface PinnedDispute {
+  gene: string;
+  expression: Expression;
+  attribute: string;
+  /** The value pinned from outside the corpus (a swing's gap on its recessive slot). */
+  pinned: number;
+  /** What most single-difference pairs read instead. */
+  observed: number;
+  /** Pairs reading `observed`, and pairs reading anything else (the pinned value included). */
+  support: number;
+  dissent: number;
+  swing?: true;
+}
+
 export interface AttributeStudy {
   attribute: string;
   /** Unknowns in scope for this attribute across every breed present. */
   slots: number;
+  /**
+   * What the corpus entailed. Slots pinned through `StudyOptions.pinned` are
+   * not re-derived and so never appear here; `pinned` counts them.
+   */
   findings: StudyFinding[];
+  /** Slots of this attribute whose value was pinned rather than solved. */
+  pinned: number;
+  /** Pinned values the corpus's single-difference pairs contradict. */
+  pinnedDisputes: PinnedDispute[];
   contradictions: StudyContradiction[];
   /** Declared effects the corpus disputes, most-supported first. */
   geneDoubts: GeneDoubt[];
@@ -427,6 +456,26 @@ export interface StudyOptions {
    * way; this exists so tests can check that.
    */
   pairByAnimal?: boolean;
+  /**
+   * Values known from outside this corpus, taken as solved from the start
+   * rather than re-derived: the published gene impacts.
+   *
+   * `slots` maps a `slotKey` to its magnitude, a swing to its gap on the
+   * recessive key, exactly as a finding states it. Substitution, the joint
+   * solve and the cross rounds all use them, so each one removes an unknown
+   * from every equation it appears in.
+   *
+   * `bases` maps an attribute and a baseline group (`${attribute}\u0000${breed}`)
+   * to an exact base, with the swing genes folded into it. Where both a
+   * pool and the reference pool have one, their difference pins the pool's
+   * base gap, so cross-breed pairs start with one unknown fewer. A base whose
+   * folded genes differ from this study's swings is ignored: it was measured
+   * on another set of declarations.
+   */
+  pinned?: {
+    slots: ReadonlyMap<string, number>;
+    bases?: ReadonlyMap<string, { value: number; folded: readonly string[] }>;
+  };
 }
 
 /**
@@ -1254,13 +1303,85 @@ export function studyAttribute(
     });
   };
 
+  // Pinned values go in before anything is solved, so every round treats
+  // them as known. They are kept out of `findings` (this corpus did not
+  // entail them) and are never committed over.
+  const pinnedKeys = new Set<string>();
+  const pin = (key: string, magnitude: number): void => {
+    pinnedKeys.add(key);
+    const [gene, expression] = key.split(':') as [string, Expression];
+    solved.set(key, {
+      gene,
+      expression,
+      attribute,
+      magnitude,
+      tier: 'direct',
+      depth: 0,
+      support: 0,
+      dissent: 0,
+      witnesses: [],
+    });
+  };
+  if (options.pinned) {
+    for (const slot of attributeSlots) {
+      const key = slotKey(slot);
+      const value = options.pinned.slots.get(key);
+      if (value !== undefined) pin(key, value);
+    }
+    const bases = options.pinned.bases;
+    if (bases) {
+      const folded = [...swings].map((key) => key.split(':')[0]).sort();
+      const baseOf = (pool: string): number | undefined => {
+        const entry = bases.get(`${attribute}\u0000${pool}`);
+        if (!entry) return undefined;
+        const theirs = [...entry.folded].sort();
+        return theirs.length === folded.length && theirs.every((g, i) => g === folded[i]) ? entry.value : undefined;
+      };
+      const referenceBase = baseOf(reference);
+      if (referenceBase !== undefined)
+        for (const pool of byBreed.keys()) {
+          const key = baseSlotOf(pool);
+          const value = baseOf(pool);
+          if (key !== null && value !== undefined) pin(key, value - referenceBase);
+        }
+    }
+  }
+  const pinnedDisputes: PinnedDispute[] = [];
+
   const direct = new Map<string, Tally>();
   for (const equation of equations) {
     if (equation.terms.size !== 1) continue;
     const [key, coefficient] = [...equation.terms][0];
     record(tallyFor(direct, key), equation.delta * coefficient, equation.vote);
   }
-  for (const [key, tally] of direct) commit(key, tally, 'direct', 0);
+  for (const [key, tally] of direct) {
+    if (!pinnedKeys.has(key)) {
+      commit(key, tally, 'direct', 0);
+      continue;
+    }
+    // A pinned value is taken as true, as a confirmed declaration is: pairs
+    // reading anything else are the animals' fault, so they are blamed. The
+    // disagreement is still reported, because the pinned value can be the
+    // wrong one, and only the player can check.
+    const value = solved.get(key)?.magnitude ?? 0;
+    for (const [read, votes] of tally) {
+      if (read === value) continue;
+      for (const vote of votes) for (const [id, n] of vote.animals) dissenters.set(id, (dissenters.get(id) ?? 0) + n);
+    }
+    const { magnitude, support, dissent, tied } = majority(tally, weightOf);
+    if (tied || magnitude === value || isBaseSlot(key)) continue;
+    const [gene, expression] = key.split(':') as [string, Expression];
+    pinnedDisputes.push({
+      gene,
+      expression,
+      attribute,
+      pinned: value,
+      observed: magnitude,
+      support,
+      dissent,
+      ...(swings.has(key) ? { swing: true as const } : {}),
+    });
+  }
 
   /** Substitute to a fixpoint, numbering rounds on from `first`; returns the last round run. */
   const substitute = (first: number): number => {
@@ -1420,8 +1541,9 @@ export function studyAttribute(
     attribute,
     slots: attributeSlots.length,
     // Base gaps travel in the solver as slots but are not gene effects.
+    // Pinned slots were given, not found.
     findings: [...solved.values()]
-      .filter((f) => f.gene !== BASE_SLOT_GENE)
+      .filter((f) => f.gene !== BASE_SLOT_GENE && !pinnedKeys.has(slotKey(f)))
       .map((f) => (swings.has(slotKey(f)) ? { ...f, swing: true as const } : f))
       .sort(
         (a, b) =>
@@ -1451,6 +1573,8 @@ export function studyAttribute(
       .sort(
         (a, b) => Number(b.stabled) - Number(a.stabled) || b.count - a.count || a.subjectId.localeCompare(b.subjectId),
       ),
+    pinned: [...pinnedKeys].filter((key) => !isBaseSlot(key)).length,
+    pinnedDisputes: pinnedDisputes.sort((a, b) => b.support - a.support || a.gene.localeCompare(b.gene)),
     validation: validate(equations, solved, consumed),
     contributors,
     baselines: {
