@@ -182,7 +182,7 @@ describe('diff and summary', () => {
 });
 
 describe('reading the file in the app', () => {
-  const text = serializePublishedImpacts(buildPublishedImpacts(input()));
+  const text = serializePublishedImpacts(buildPublishedImpacts(input()).file);
 
   it('parses a file it wrote', () => {
     expect(parsePublishedImpacts(text, 'horse')).toEqual(JSON.parse(text));
@@ -196,7 +196,7 @@ describe('reading the file in the app', () => {
   });
 
   it('applies entries whose declaration still matches, swings as gap and zero', () => {
-    const applied = applicablePublished(buildPublishedImpacts(input()), slots);
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, slots);
     expect([...applied.points]).toEqual([
       ['01A1:dominant', -2],
       ['01A1:recessive', 5],
@@ -219,13 +219,13 @@ describe('reading the file in the app', () => {
       slots[2],
       { gene: '01A4', expression: 'recessive', attribute: 'enthusiasm', sign: 1, breed: '' },
     ];
-    const applied = applicablePublished(buildPublishedImpacts(input()), changed);
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, changed);
     expect(applied.points.size).toBe(0);
     expect(applied.retired).toEqual(['01A1:dominant', '01A1:recessive', '01A4:recessive']);
   });
 
   it('lists local findings that disagree with a published value', () => {
-    const applied = applicablePublished(buildPublishedImpacts(input()), slots);
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, slots);
     const local = [
       study('virility', [finding({ gene: '01A1', attribute: 'virility', magnitude: -3 })]),
       study('enthusiasm', [

@@ -475,7 +475,7 @@ async function solve(target: string): Promise<void> {
 					<!-- Shipped with the app and used for breeding ahead of this
 					     study's own findings; see Settings to turn them off. -->
 					<span class="stat-detail"
-						>from {published.animals.toLocaleString()} community animals, {published.generatedAt.slice(0, 10)}{#if published.retired > 0}; {published.retired}
+						>from the community catalogue, {published.generatedAt.slice(0, 10)}{#if published.retired > 0}; {published.retired}
 							set aside by gene edits{/if}</span
 					>
 				</div>

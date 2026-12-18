@@ -1416,9 +1416,8 @@ export function publishedImpactsToggled(): void {
 
 /** What the Study tab shows about the published values next to a run. */
 export interface PublishedImpactsSummary {
-  /** When the bundled file was produced, and from how many animals. */
+  /** When the bundled file was produced. */
   generatedAt: string;
-  animals: number;
   /** Values in force, as `slotKey` to the published value (a swing's gap on its recessive key). */
   values: ReadonlyMap<string, number>;
   /** Entries whose gene declaration has changed since, so not applied. */
@@ -1433,7 +1432,6 @@ export async function publishedImpactsSummary(species: string, run: StudyRun): P
   if (!published) return null;
   return {
     generatedAt: published.file.generatedAt,
-    animals: published.file.source.used,
     values: published.applicable.values,
     retired: published.applicable.retired.length,
     disputes: publishedDisputes(run.studies, published.applicable),

@@ -45,9 +45,6 @@ function file(overrides: Partial<PublishedImpactsFile> = {}): string {
     schema: 1,
     species: 'horse',
     generatedAt: '2026-12-17T23:34:55Z',
-    source: { commit: 'c', considered: 1203, used: 1107, excluded: 13, corpusHash: 'h' },
-    validation: { tested: 10, exact: 10 },
-    coverage: {},
     impacts: [
       {
         gene: '01A1',
@@ -56,8 +53,6 @@ function file(overrides: Partial<PublishedImpactsFile> = {}): string {
         sign: 1,
         breed: '',
         magnitude: 3,
-        tier: 'direct',
-        support: 40,
       },
       {
         gene: '01A3',
@@ -66,8 +61,6 @@ function file(overrides: Partial<PublishedImpactsFile> = {}): string {
         sign: -1,
         breed: '',
         magnitude: -2,
-        tier: 'derived',
-        support: 12,
       },
     ],
     swings: [],
@@ -118,7 +111,7 @@ describe('published impacts in the scoring table', () => {
       expect.objectContaining({ gene: '01A1', expression: 'dominant', published: 3, local: 5 }),
     ]);
     expect(summary?.values.size).toBe(2);
-    expect(summary?.animals).toBe(1107);
+    expect(summary?.generatedAt).toBe('2026-12-17T23:34:55Z');
   });
 
   it('is left out when the player switches it off, and back when switched on', async () => {

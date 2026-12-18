@@ -304,9 +304,7 @@ export function summarizePublishedImpacts(
 // ── Reading the file in the app ─────────────────────────────────────────────
 
 const GENE_ID = /^[0-9]{2}[A-Z][0-9]$/;
-const TIERS: ReadonlySet<string> = new Set(['direct', 'derived', 'system']);
 const isSign = (v: unknown): v is 1 | -1 => v === 1 || v === -1;
-const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 
 function validImpact(e: Partial<PublishedImpact>): boolean {
   return (
@@ -316,10 +314,7 @@ function validImpact(e: Partial<PublishedImpact>): boolean {
     typeof e.attribute === 'string' &&
     isSign(e.sign) &&
     typeof e.breed === 'string' &&
-    Number.isInteger(e.magnitude) &&
-    typeof e.tier === 'string' &&
-    TIERS.has(e.tier) &&
-    isCount(e.support)
+    Number.isInteger(e.magnitude)
   );
 }
 
@@ -330,10 +325,7 @@ function validSwing(e: Partial<PublishedSwing>): boolean {
     typeof e.attribute === 'string' &&
     isSign(e.sign) &&
     typeof e.breed === 'string' &&
-    Number.isInteger(e.gap) &&
-    typeof e.tier === 'string' &&
-    TIERS.has(e.tier) &&
-    isCount(e.support)
+    Number.isInteger(e.gap)
   );
 }
 
@@ -342,7 +334,6 @@ function validBase(e: Partial<PublishedBase>): boolean {
     typeof e.attribute === 'string' &&
     typeof e.breed === 'string' &&
     Number.isInteger(e.value) &&
-    isCount(e.support) &&
     (e.folded === undefined || (Array.isArray(e.folded) && e.folded.every((g) => typeof g === 'string')))
   );
 }
