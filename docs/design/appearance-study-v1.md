@@ -239,10 +239,11 @@ join on every read).
   confirmed one. The same docs carry `mutations` (gene ids, ≤ 64, checked
   per id by the reader) and `father`/`mother`. A correction carries all of
   these forward, and the reader takes each from the newest entry that has
-  it. With auto-share on, Read stable publishes right after a read, as a
-  correction to a pet already in the catalogue (a read never shares a pet
-  first; a pet with an unstructured name keeps its published attributes);
-  otherwise the next share does. Imported community pets keep them locally
+  it. With auto-share on, Read stable publishes right after a read. A pet
+  whose attributes are readings (structured name, filled from the stable
+  panel, or typed in) is shared like an import, first share included; any
+  other pet only gets a correction when it is in the catalogue already, and
+  keeps its published attributes. Otherwise the next share does. Imported community pets keep them locally
   (look source `community`), never over the app's own.
 - **Corpus size.** The attribute solver needed hundreds of horses for good
   coverage. One player pairs maybe 30–40. A full per-gene solve likely needs

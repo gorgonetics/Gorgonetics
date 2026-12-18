@@ -87,14 +87,16 @@ export function summarizeAutoShare(summary: BulkUploadSummary | null): string | 
 let readShareTail: Promise<unknown> = Promise.resolve();
 
 /**
- * After a stable read, publish what was read (look, mutations, parents) for
- * this pet, if auto-share is on. Unlike import, a read never makes a pet
- * public: only a genome already in the catalogue gets a correction. A pet
- * whose name doesn't parse structurally keeps the catalogue's attributes and
- * tags, so its unreviewed local values are never published; only the extras
- * change. Reads queue behind each other, so two quick reads of one pet
- * can't both see the old entry and append the same correction twice.
- * Never rejects.
+ * After a stable read, publish this pet with what was read (look, mutations,
+ * parents), if auto-share is on. A pet whose attributes are readings (from a
+ * structured name, the stable panel, or typed in by hand) is published like
+ * an import would be, first share included: a read is often how a pet with
+ * a plain name gets its attributes, and import auto-share held it back until
+ * then. Any other pet is only corrected when it is in the catalogue already,
+ * keeping the catalogue's attributes and tags, so unreviewed defaults are
+ * never published; only the extras change. Reads queue behind each other,
+ * so two quick reads of one pet can't both see the old entry and append the
+ * same correction twice. Never rejects.
  */
 export function autoShareReadPet(petId: number): Promise<BulkUploadSummary | null> {
   const run = readShareTail.then(() => shareReadPet(petId));
@@ -106,11 +108,12 @@ async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
   if (!autoShareEnabled()) return null;
   const pet = get(pets).find((p) => p.id === petId);
   if (!pet) return null;
-  const keepPublishedMetadata = parseStructuredPetName(pet.name, pet.species) === null;
+  const measured = pet.attributes_measured === true || parseStructuredPetName(pet.name, pet.species) !== null;
+  const options = measured ? {} : { onlyIfShared: true, keepPublishedMetadata: true };
   try {
     return await uploadPets([{ ...pet, notes: '' }], {
       maxQuotaRetries: 5,
-      upload: (p, db) => uploadPet(p, db, { onlyIfShared: true, keepPublishedMetadata }),
+      upload: (p, db) => uploadPet(p, db, options),
     });
   } catch (err) {
     console.warn('auto-share after a stable read failed:', err);

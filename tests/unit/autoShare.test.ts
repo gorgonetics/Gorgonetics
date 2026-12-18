@@ -169,12 +169,17 @@ describe('autoShareReadPet', () => {
     return vi.mocked(uploadPet).mock.calls[0][2];
   }
 
-  it('only corrects a pet already in the catalogue, never shares it first', async () => {
-    expect(await uploadOptions(1)).toEqual({ onlyIfShared: true, keepPublishedMetadata: false });
+  it('shares a pet with a structured name like an import, first share included', async () => {
+    expect(await uploadOptions(1)).toEqual({});
     expect(uploadPetsMock.mock.calls[0][0]).toEqual([{ ...STRUCTURED_1, notes: '' }]);
   });
 
-  it('keeps the published attributes for a pet with an unstructured name, rather than skipping it', async () => {
+  it('shares a plain-named pet whose attributes the read filled in, first share included', async () => {
+    h.pets.set([{ ...UNSTRUCTURED_2, attributes_measured: true }]);
+    expect(await uploadOptions(2)).toEqual({});
+  });
+
+  it('only corrects a pet without readings, keeping the published attributes', async () => {
     expect(await uploadOptions(2)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
   });
 
