@@ -12,7 +12,7 @@ The community catalogue has stopped producing new magnitudes, so the values are 
 ## 2. Pieces
 
 ```
-maintainer's DB ──pnpm impacts:exclusions──▶ assets/impacts/excluded.json   (committed)
+maintainer's DB ──pnpm impacts:exclusions──▶ tests/impacts/excluded.json    (committed)
                                                      │
 Firestore catalogue ──pnpm impacts:publish (Gene impacts workflow)──▶ assets/impacts/<species>.json
                                                      │                     (PR, reviewed, merged)
@@ -22,7 +22,7 @@ Firestore catalogue ──pnpm impacts:publish (Gene impacts workflow)──▶ 
 
 ### 2.1 Exclusions
 
-The "use for studies" switch is stored only in the app's local SQLite: `study_corpus.use_for_studies` for community rows and `pets.use_for_studies` for the player's own (whose content hash is the catalogue id). `pnpm impacts:exclusions` copies every switched-off hash into `assets/impacts/excluded.json`, read-only, from the default app data path or `GORGONETICS_DB`. Rerun it after flagging or unflagging an animal. The publish run refuses to start without the file.
+The "use for studies" switch is stored only in the app's local SQLite: `study_corpus.use_for_studies` for community rows and `pets.use_for_studies` for the player's own (whose content hash is the catalogue id). `pnpm impacts:exclusions` copies every switched-off hash into `tests/impacts/excluded.json` (an input to the run, so not under `assets/`: nothing that ships needs it), read-only, from the default app data path or `GORGONETICS_DB`. Rerun it after flagging or unflagging an animal. The publish run refuses to start without the file.
 
 ### 2.2 The publish run
 
@@ -44,9 +44,9 @@ The **Gene impacts** workflow (`.github/workflows/gene-impacts.yml`, manual trig
 
 The user-facing description of every field is `assets/impacts/README.md`, which ships in the genes zip next to the files. Keep it in step with any format change.
 
-One file per species. Top level: `schema`, `species`, `generatedAt`, `source` (commit, catalogue entries considered, animals used, entries excluded, a SHA-256 over the animals used and their readings), `validation` (held-out predictions tested and exact, pooled), `coverage` (per attribute: declared slots, published), then three lists, one entry per line:
+One file per species. The file is public data for other tools as much as for the app, so it carries the values and what is needed to apply them, and nothing about how the run went: corpus counts, validation and coverage go to the run's summary (the workflow's PR body), not the file. Top level: `schema`, `species`, `generatedAt`, then three lists, one entry per line:
 
-- **`impacts`**: one entry per gene **and expression**. A gene whose dominant and recessive effects are on different attributes (most of chromosome 1, for example) has two entries. Fields: `gene`, `expression`, `attribute`, `sign`, `breed`, `magnitude` (signed points), `tier`, `support`. Published only when the study found it with no dissent.
+- **`impacts`**: one entry per gene **and expression**. A gene whose dominant and recessive effects are on different attributes (most of chromosome 1, for example) has two entries. Fields: `gene`, `expression`, `attribute`, `sign`, `breed`, `magnitude` (signed points). Published only when the study found it with no dissent.
 - **`swings`**: a gene whose two effects are on the same attribute with opposite signs can only be measured as the gap between them. One entry with `gap`; `sign` is the recessive effect's.
 - **`bases`**: a breed's base for an attribute, only when exact (`min == max`) with no dissent. `folded` lists swing genes whose dominant effect sits inside that base, as the study folds it. For a species paired as one pool (beewasp), only attributes whose breeds read one shared base.
 

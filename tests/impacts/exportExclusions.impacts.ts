@@ -1,5 +1,5 @@
 /**
- * Write `assets/impacts/excluded.json` from the maintainer's database.
+ * Write `tests/impacts/excluded.json` from the maintainer's database.
  *
  * The "use for studies" switch lives only in the app's local SQLite, on
  * community rows (`study_corpus`) and on the player's own pets (`pets`, whose
@@ -12,19 +12,13 @@
  *
  * Read-only: the database is opened read-only and nothing in it changes.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { it } from 'vitest';
 import { normalizeSpecies } from '#lib/services/configService.js';
-import {
-  EXCLUSIONS_PATH,
-  type ExcludedEntry,
-  type ExclusionsFile,
-  IMPACTS_DIR,
-  serializeExclusions,
-} from './exclusions.js';
+import { EXCLUSIONS_PATH, type ExcludedEntry, type ExclusionsFile, serializeExclusions } from './exclusions.js';
 
 /** Where the desktop app keeps its database on each OS (Tauri's app data dir). */
 function defaultDbPath(): string {
@@ -64,10 +58,7 @@ it('exports the study exclusions', () => {
   const file: ExclusionsFile = { schema: 1, entries: [...byHash.values()] };
   const text = serializeExclusions(file);
   const before = existsSync(EXCLUSIONS_PATH) ? readFileSync(EXCLUSIONS_PATH, 'utf-8') : null;
-  if (before !== text) {
-    mkdirSync(IMPACTS_DIR, { recursive: true });
-    writeFileSync(EXCLUSIONS_PATH, text);
-  }
+  if (before !== text) writeFileSync(EXCLUSIONS_PATH, text);
   process.stdout.write(
     `${source}\n${file.entries.length} excluded animals ${before === text ? '(unchanged)' : `written to ${EXCLUSIONS_PATH}`}\n`,
   );

@@ -93,7 +93,7 @@ pnpm test:e2e:headed              # E2E tests with visible browser
 pnpm test:e2e:ui                  # Playwright UI mode
 
 # Published gene impacts (docs/design/published-gene-impacts-v1.md)
-pnpm impacts:exclusions           # Copy "use for studies" flags from your local DB to assets/impacts/excluded.json
+pnpm impacts:exclusions           # Copy "use for studies" flags from your local DB to tests/impacts/excluded.json
 pnpm impacts:publish              # Community-only study → assets/impacts/<species>.json (or run the Gene impacts workflow)
 
 # Build

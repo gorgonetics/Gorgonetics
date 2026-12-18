@@ -65,7 +65,7 @@ jobs:
           git commit -m "Gene impacts: refresh the published values"
           git push origin "$BRANCH"
           {
-            echo "Produced by the **Gene impacts** workflow ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})) from the community catalogue, minus \`assets/impacts/excluded.json\`."
+            echo "Produced by the **Gene impacts** workflow ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})) from the community catalogue, minus \`tests/impacts/excluded.json\`."
             echo
             cat "$SUMMARY"
             echo
