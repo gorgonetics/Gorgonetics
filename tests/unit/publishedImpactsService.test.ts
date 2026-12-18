@@ -27,6 +27,7 @@ import {
   attributeMagnitudesFor,
   clearAttributeMagnitudesCache,
   loadGeneImpact,
+  pinnedFromPublished,
   publishedImpactsSummary,
   publishedImpactsToggled,
   studyInputsKey,
@@ -170,6 +171,33 @@ describe('published impacts in the scoring table', () => {
     expect((await loadGeneImpact('horse')).studyFailed).toBe(true);
     failing.mockRestore();
     error.mockRestore();
+  });
+
+  it('counts pinned slots in the run totals, apart from what the study found', async () => {
+    await upload(name(45, 80, 'With'), 'DRRR');
+    await upload(name(40, 80, 'Without'), 'RRRR');
+    const run = await studyRunFor('horse');
+    expect(run.totals.pinned).toBe(2);
+    expect(run.totals.pinned).toBe(run.studies.reduce((sum, study) => sum + study.pinned, 0));
+    expect(run.totals.found).toBe(run.studies.reduce((sum, study) => sum + study.findings.length, 0));
+  });
+
+  it('drops the published bases of every attribute a retired entry touches', async () => {
+    bundledText.value = file({
+      bases: [
+        { attribute: 'temperament', breed: 'Kurbone', value: 40 },
+        { attribute: 'toughness', breed: 'Kurbone', value: 50 },
+        { attribute: 'virility', breed: 'Kurbone', value: 60 },
+      ],
+    });
+    resetBundledImpactsForTests();
+    const keys = async () => [...((await pinnedFromPublished('horse'))?.bases?.keys() ?? [])].sort();
+    expect(await keys()).toEqual(['temperament\u0000Kurbone', 'toughness\u0000Kurbone', 'virility\u0000Kurbone']);
+
+    // 01A1 moves from temperament to toughness: both lose their bases.
+    await geneService.upsertGene('horse', '01', '01A1', { effectDominant: 'Toughness+', breed: '' });
+    geneService.clearGeneEffectsCache('horse');
+    expect(await keys()).toEqual(['virility\u0000Kurbone']);
   });
 
   it('retires an entry whose gene declaration has changed', async () => {

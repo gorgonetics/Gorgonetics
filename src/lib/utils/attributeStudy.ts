@@ -386,22 +386,32 @@ export interface ValidationSuspect {
 /**
  * A pinned value the player's own animals contradict.
  *
- * Only single-difference pairs are compared: they read a slot's value with
- * nothing else in the way. Wider disagreement shows in `validation`, which
- * predicts with pinned values like any other known one.
+ * For a gene effect, every within-breed pair whose other slots are all known
+ * once the solve is done reads a value for it: single-difference pairs
+ * directly, wider ones with the rest substituted. For a breed's base, every
+ * animal whose slots are all known reads one: its reading minus their sum.
+ * A dispute is filed when the readings against the pinned value outweigh
+ * those for it.
  */
 export interface PinnedDispute {
+  /** The gene, or `''` for a base. */
   gene: string;
   expression: Expression;
   attribute: string;
-  /** The value pinned from outside the corpus (a swing's gap on its recessive slot). */
+  /** The value pinned from outside the corpus (a swing's gap on its recessive slot, a base as its absolute value). */
   pinned: number;
-  /** What most single-difference pairs read instead. */
+  /** What most of the readings against it give instead. */
   observed: number;
-  /** Pairs reading `observed`, and pairs reading anything else (the pinned value included). */
+  /**
+   * Readings giving `observed`, and readings giving anything else (the
+   * pinned value included): pairs for a gene effect, animals for a base.
+   */
   support: number;
   dissent: number;
   swing?: true;
+  /** A breed's base rather than a gene effect; `breed` names the baseline group. */
+  base?: true;
+  breed?: string;
 }
 
 export interface AttributeStudy {
@@ -883,6 +893,32 @@ function buildEquations(
  * pair with one unsettled animal is still built, so a new or misread animal
  * is checked against every settled one.
  */
+/**
+ * A baseline group's pinned absolute base, by group name; `undefined` where
+ * none is pinned or the pinned one folds a different set of swing genes
+ * from this study's, so was measured on other declarations.
+ */
+function pinnedBaseLookup(
+  attribute: string,
+  attributeSlots: readonly EffectSlot[],
+  pinned: StudyOptions['pinned'],
+): (group: string) => number | undefined {
+  const folded = attributeSlots
+    .filter((slot) => slot.swing)
+    .map((slot) => slot.gene)
+    .sort();
+  const baseOf = new Map<string, number | undefined>();
+  return (group) => {
+    if (baseOf.has(group)) return baseOf.get(group);
+    const entry = pinned?.bases?.get(`${attribute}\u0000${group}`);
+    const theirs = entry ? [...entry.folded].sort() : [];
+    const value =
+      entry && theirs.length === folded.length && theirs.every((g, i) => g === folded[i]) ? entry.value : undefined;
+    baseOf.set(group, value);
+    return value;
+  };
+}
+
 function settledObservations(
   observations: readonly Observation[],
   attribute: string,
@@ -890,20 +926,7 @@ function settledObservations(
   pinned: StudyOptions['pinned'],
 ): Uint8Array | null {
   if (!pinned?.bases || pinned.slots.size === 0) return null;
-  const folded = attributeSlots
-    .filter((slot) => slot.swing)
-    .map((slot) => slot.gene)
-    .sort();
-  const baseOf = new Map<string, number | undefined>();
-  const absoluteBase = (group: string): number | undefined => {
-    if (baseOf.has(group)) return baseOf.get(group);
-    const entry = pinned.bases?.get(`${attribute}\u0000${group}`);
-    const theirs = entry ? [...entry.folded].sort() : [];
-    const value =
-      entry && theirs.length === folded.length && theirs.every((g, i) => g === folded[i]) ? entry.value : undefined;
-    baseOf.set(group, value);
-    return value;
-  };
+  const absoluteBase = pinnedBaseLookup(attribute, attributeSlots, pinned);
   const settled = new Uint8Array(observations.length);
   for (const o of observations) {
     let sum = absoluteBase(o.subject.baselineGroup ?? o.subject.breed);
@@ -1402,42 +1425,15 @@ export function studyAttribute(
         }
     }
   }
-  const pinnedDisputes: PinnedDispute[] = [];
-
   const direct = new Map<string, Tally>();
   for (const equation of equations) {
     if (equation.terms.size !== 1) continue;
     const [key, coefficient] = [...equation.terms][0];
     record(tallyFor(direct, key), equation.delta * coefficient, equation.vote);
   }
-  for (const [key, tally] of direct) {
-    if (!pinnedKeys.has(key)) {
-      commit(key, tally, 'direct', 0);
-      continue;
-    }
-    // A pinned value is taken as true, as a confirmed declaration is: pairs
-    // reading anything else are the animals' fault, so they are blamed. The
-    // disagreement is still reported, because the pinned value can be the
-    // wrong one, and only the player can check.
-    const value = solved.get(key)?.magnitude ?? 0;
-    for (const [read, votes] of tally) {
-      if (read === value) continue;
-      for (const vote of votes) for (const [id, n] of vote.animals) dissenters.set(id, (dissenters.get(id) ?? 0) + n);
-    }
-    const { magnitude, support, dissent, tied } = majority(tally, weightOf);
-    if (tied || magnitude === value || isBaseSlot(key)) continue;
-    const [gene, expression] = key.split(':') as [string, Expression];
-    pinnedDisputes.push({
-      gene,
-      expression,
-      attribute,
-      pinned: value,
-      observed: magnitude,
-      support,
-      dissent,
-      ...(swings.has(key) ? { swing: true as const } : {}),
-    });
-  }
+  // A pinned value is taken as true and never committed over; what the
+  // corpus reads for it is weighed once the solve is done, below.
+  for (const [key, tally] of direct) if (!pinnedKeys.has(key)) commit(key, tally, 'direct', 0);
 
   /** Substitute to a fixpoint, numbering rounds on from `first`; returns the last round run. */
   const substitute = (first: number): number => {
@@ -1547,6 +1543,173 @@ export function studyAttribute(
     }
   };
 
+  const blameAnimals = (animals: Iterable<readonly [string, number]>): void => {
+    for (const [id, n] of animals) dissenters.set(id, (dissenters.get(id) ?? 0) + n);
+  };
+
+  /**
+   * Weigh every pinned value against what the corpus reads for it, once the
+   * solve is done.
+   *
+   * A pinned value is taken as true, as a confirmed declaration is: readings
+   * against it are the animals' fault, so they are blamed (an animal can be
+   * blamed here and by `commit` for the same pair), and the solve
+   * goes on using it. The disagreement is still reported, because the pinned
+   * value can be the wrong one, and only the player can check.
+   *
+   * A gene effect is read off every within-breed equation whose other terms
+   * are all known: single-difference pairs directly, wider ones with the
+   * rest substituted. Cross-breed equations are built with every known slot
+   * already subtracted, the pinned ones included, so they never name one;
+   * a base is read instead off each animal whose slots are all known, as its
+   * reading minus their sum. Equations a derived finding was read off are
+   * left out, as `validate` leaves them out: they agree by construction.
+   *
+   * The same doubts `commit` files run on a pinned gene effect: a majority
+   * reading against the declared sign, and dissent too spread out for one
+   * animal to explain.
+   */
+  const checkPinned = (): PinnedDispute[] => {
+    const disputes: PinnedDispute[] = [];
+    const readings = new Map<string, Tally>();
+    for (const equation of equations) {
+      if (consumed.has(equation.vote.equation)) continue;
+      let sum = 0;
+      let pinnedTerms = 0;
+      let complete = true;
+      for (const [key, sign] of equation.terms) {
+        const known = solved.get(key);
+        if (!known) {
+          complete = false;
+          break;
+        }
+        sum += sign * known.magnitude;
+        if (pinnedKeys.has(key)) pinnedTerms++;
+      }
+      if (!complete || pinnedTerms === 0) continue;
+      for (const [key, sign] of equation.terms) {
+        if (!pinnedKeys.has(key) || isBaseSlot(key)) continue;
+        const own = solved.get(key)?.magnitude ?? 0;
+        record(tallyFor(readings, key), (equation.delta - (sum - sign * own)) * sign, equation.vote);
+      }
+      // Every term known and the sum still off: with the pinned values
+      // taken as true, the pair's animals are the suspects.
+      if (equation.delta !== sum) blameAnimals(equation.vote.animals);
+    }
+
+    for (const [key, tally] of readings) {
+      const value = solved.get(key)?.magnitude ?? 0;
+      const forWeight = weightOf(tally.get(value) ?? []);
+      let against = 0;
+      let observed = value;
+      let observedWeight = 0;
+      let worstAnimal = 0;
+      const perAnimal = new Map<string, number>();
+      for (const [read, votes] of [...tally].sort(([a], [b]) => a - b)) {
+        if (read === value) continue;
+        const weight = weightOf(votes);
+        against += weight;
+        if (weight > observedWeight) {
+          observed = read;
+          observedWeight = weight;
+        }
+        for (const vote of votes)
+          for (const [id, n] of vote.animals) {
+            const total = (perAnimal.get(id) ?? 0) + n;
+            perAnimal.set(id, total);
+            if (total > worstAnimal) worstAnimal = total;
+          }
+      }
+      if (!confirmedSlots.has(key)) {
+        const sign = signOf.get(key);
+        const lead = majority(tally, weightOf);
+        if (
+          !lead.tied &&
+          sign !== undefined &&
+          lead.magnitude * sign < leastOf(key) &&
+          needsTwoMistakes(tally.get(lead.magnitude) ?? [])
+        ) {
+          doubt(
+            key,
+            tally,
+            lead.magnitude,
+            lead.support,
+            lead.dissent,
+            lead.magnitude === 0 ? 'no-effect' : 'contradicts-sign',
+          );
+        } else if (against > 0 && worstAnimal * 2 <= against) {
+          doubt(key, tally, value, forWeight, against, 'unstable');
+        }
+      }
+      if (against <= forWeight) continue;
+      const [gene, expression] = key.split(':') as [string, Expression];
+      disputes.push({
+        gene,
+        expression,
+        attribute,
+        pinned: value,
+        observed,
+        support: observedWeight,
+        dissent: forWeight + against - observedWeight,
+        ...(swings.has(key) ? { swing: true as const } : {}),
+      });
+    }
+
+    // Bases, per baseline group, from animals whose every slot is known.
+    const absoluteBase = pinnedBaseLookup(attribute, attributeSlots, options.pinned);
+    const baseReadings = new Map<string, Map<number, string[]>>();
+    for (const o of pooled) {
+      const group = o.subject.baselineGroup ?? o.subject.breed;
+      if (absoluteBase(group) === undefined) continue;
+      let sum = 0;
+      let complete = true;
+      for (const key of o.active) {
+        const known = solved.get(key);
+        if (!known) {
+          complete = false;
+          break;
+        }
+        sum += known.magnitude;
+      }
+      if (!complete) continue;
+      const byValue = baseReadings.get(group) ?? new Map<number, string[]>();
+      const read = o.value - sum;
+      byValue.set(read, [...(byValue.get(read) ?? []), o.subject.id]);
+      baseReadings.set(group, byValue);
+    }
+    for (const [group, byValue] of baseReadings) {
+      const value = absoluteBase(group) ?? 0;
+      const forCount = byValue.get(value)?.length ?? 0;
+      let against = 0;
+      let observed = value;
+      let observedCount = 0;
+      for (const [read, ids] of [...byValue].sort(([a], [b]) => a - b)) {
+        if (read === value) continue;
+        against += ids.length;
+        blameAnimals(ids.map((id) => [id, 1] as const));
+        if (ids.length > observedCount) {
+          observed = read;
+          observedCount = ids.length;
+        }
+      }
+      // Two animals at least: one mis-recorded animal must not be able to
+      // put a published base in doubt.
+      if (against <= forCount || against < 2) continue;
+      disputes.push({
+        gene: '',
+        expression: 'dominant',
+        attribute,
+        pinned: value,
+        observed,
+        support: observedCount,
+        dissent: forCount + against - observedCount,
+        base: true,
+        breed: group,
+      });
+    }
+    return disputes;
+  };
+
   let depth = substitute(1);
   solveJointly();
 
@@ -1571,6 +1734,8 @@ export function studyAttribute(
     solveJointly();
     if (solved.size === before) break;
   }
+
+  const pinnedDisputes = options.pinned ? checkPinned() : [];
 
   // Subjects that actually produced an equation, not subjects that were
   // merely eligible: two animals with identical active sets yield nothing,
@@ -1630,7 +1795,13 @@ export function studyAttribute(
         (a, b) => Number(b.stabled) - Number(a.stabled) || b.count - a.count || a.subjectId.localeCompare(b.subjectId),
       ),
     pinned: [...pinnedKeys].filter((key) => !isBaseSlot(key)).length,
-    pinnedDisputes: pinnedDisputes.sort((a, b) => b.support - a.support || a.gene.localeCompare(b.gene)),
+    pinnedDisputes: pinnedDisputes.sort(
+      (a, b) =>
+        b.support - a.support ||
+        a.gene.localeCompare(b.gene) ||
+        a.expression.localeCompare(b.expression) ||
+        (a.breed ?? '').localeCompare(b.breed ?? ''),
+    ),
     validation: validate(equations, solved, consumed),
     contributors,
     baselines: {

@@ -135,6 +135,27 @@ describe('swing splits', () => {
     expect(swingSplits(studies).size).toBe(0);
   });
 
+  it('counts pinned values, which are not among the findings, as peers and as swings', () => {
+    const pinned = {
+      points: new Map([
+        ['01A1:recessive', 5],
+        ['01A2:recessive', 5],
+        ['01A4:recessive', 8],
+        ['01A4:dominant', 0],
+      ]),
+      swingGenes: new Set(['01A4']),
+    };
+    const studies = [study('temperament', 3, peers.slice(2)), study('enthusiasm', 1, [])];
+    expect(swingSplits(studies).size).toBe(0);
+    expect(swingSplits(studies, pinned).get('01A4')).toEqual({
+      gene: '01A4',
+      swing: 8,
+      recessive: 5,
+      dominant: -3,
+      peers: 3,
+    });
+  });
+
   it('does not split on too few positives', () => {
     expect(swingSplits([study('temperament', 2, peers.slice(0, 2)), study('enthusiasm', 1, [swing(8)])]).size).toBe(0);
   });

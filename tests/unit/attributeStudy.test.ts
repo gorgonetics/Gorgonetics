@@ -1358,6 +1358,83 @@ describe('pinned values', () => {
     expect(study.contradictions.map((c) => c.subjectId)).toContain('m');
   });
 
+  it('reports a pinned value its pairs read otherwise even when they disagree with each other', () => {
+    const study = studyAttribute(
+      [
+        horse('a', base(), { temperament: 18 }),
+        horse('b', base({ '14B4': 'D' }), { temperament: 23 }),
+        horse('c', base(), { temperament: 20 }),
+        horse('d', base({ '14B4': 'D' }), { temperament: 26 }),
+      ],
+      'temperament',
+      temperament,
+      { pinned: pinned({ '14B4:dominant': 4 }) },
+    );
+    // Pairs read 5, 6, 3 and 8 (a–b, c–d, c–b, a–d): none reads 4.
+    expect(study.pinnedDisputes).toEqual([
+      expect.objectContaining({ gene: '14B4', pinned: 4, dissent: 3, support: 1 }),
+    ]);
+  });
+
+  it('checks a pinned value through wider pairs once their other slots are known', () => {
+    // No pair isolates 14B4. Every pair with c reads it as 5 once 01A2 and
+    // 01A3 are found directly from d and e.
+    const study = studyAttribute(
+      [
+        horse('a', base(), { temperament: 40 }),
+        horse('d', base({ '01A2': 'D' }), { temperament: 37 }),
+        horse('e', base({ '01A3': 'D' }), { temperament: 47 }),
+        horse('c', base({ '14B4': 'D', '01A2': 'D', '01A3': 'D' }), { temperament: 49 }),
+      ],
+      'temperament',
+      temperament,
+      { pinned: pinned({ '14B4:dominant': 4 }) },
+    );
+    const byKey = new Map(study.findings.map((f) => [slotKey(f), f.magnitude]));
+    expect(byKey.get('01A2:dominant')).toBe(-3);
+    expect(byKey.get('01A3:dominant')).toBe(7);
+    expect(study.pinnedDisputes).toEqual([expect.objectContaining({ gene: '14B4', pinned: 4, observed: 5 })]);
+    expect(study.contradictions.map((c) => c.subjectId)).toContain('c');
+  });
+
+  it('doubts a pinned effect whose readings contradict its declared sign', () => {
+    // 14B4 is declared +; pairs by three different animals read it at −2.
+    const study = studyAttribute(
+      [
+        horse('a', base(), { temperament: 40 }),
+        horse('b', base({ '14B4': 'D' }), { temperament: 38 }),
+        horse('c', base(), { temperament: 30 }),
+        horse('d', base({ '14B4': 'D' }), { temperament: 28 }),
+      ],
+      'temperament',
+      temperament,
+      { pinned: pinned({ '14B4:dominant': 5 }) },
+    );
+    expect(study.geneDoubts).toEqual([
+      expect.objectContaining({ gene: '14B4', reason: 'contradicts-sign', observed: -2 }),
+    ]);
+  });
+
+  it('reports a published base the animals read otherwise, and blames them', () => {
+    const all = (over: Record<string, number>) =>
+      Object.fromEntries(temperament.map((slot) => [slotKey(slot), over[slotKey(slot)] ?? 0]));
+    const study = studyAttribute(
+      [
+        horse('k1', base(), { temperament: 42 }),
+        horse('k2', base({ '14B4': 'D' }), { temperament: 47 }),
+        horse('p1', base(), { temperament: 60 }, 'Paint'),
+        horse('p2', base(), { temperament: 60 }, 'Paint'),
+      ],
+      'temperament',
+      temperament,
+      { pinned: pinned(all({ '14B4:dominant': 5 }), { Kurbone: 40, Paint: 60 }) },
+    );
+    expect(study.pinnedDisputes).toEqual([
+      expect.objectContaining({ base: true, breed: 'Kurbone', pinned: 40, observed: 42, support: 2, dissent: 0 }),
+    ]);
+    expect(study.contradictions.map((c) => c.subjectId).sort()).toEqual(['k1', 'k2']);
+  });
+
   it('ignores a base measured with other swing genes folded in', () => {
     const subjects = [
       horse('k', base({ '14B4': 'D' }), { temperament: 45 }),

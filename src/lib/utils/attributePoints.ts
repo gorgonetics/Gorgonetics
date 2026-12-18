@@ -169,9 +169,20 @@ export interface SwingSplit {
  * out of `buildAttributeMagnitudes`, whose table is cached on the promise that
  * an import only adds to it.
  */
-export function swingSplits(studies: readonly AttributeStudy[]): Map<string, SwingSplit> {
+export function swingSplits(
+  studies: readonly AttributeStudy[],
+  pinned?: { points: ReadonlyMap<string, number>; swingGenes: ReadonlySet<string> },
+): Map<string, SwingSplit> {
   const swingGenes = new Set(studies.flatMap((study) => study.findings.filter((f) => f.swing).map((f) => f.gene)));
-  return splitsOver(buildAttributeMagnitudes(studies).points, swingGenes);
+  const points = new Map(buildAttributeMagnitudes(studies).points);
+  // Values pinned into the study are known but not among its findings: a
+  // chromosome's published positives are peers, and a published swing gets
+  // its split, as if the study had found them.
+  if (pinned) {
+    for (const [key, value] of pinned.points) if (!points.has(key)) points.set(key, value);
+    for (const gene of pinned.swingGenes) swingGenes.add(gene);
+  }
+  return splitsOver(points, swingGenes);
 }
 
 /**

@@ -233,7 +233,11 @@ export interface StudyRun {
   corpus: StudyCorpus;
   studies: AttributeStudy[];
   /** Unknowns across every attribute, and how many are now known. */
-  totals: { slots: number; found: number; direct: number; derived: number; system: number };
+  /**
+   * `found` is what this corpus entailed; `pinned` the slots taken from the
+   * published values instead, which are known too but not found here.
+   */
+  totals: { slots: number; found: number; pinned: number; direct: number; derived: number; system: number };
   /**
    * Pooled out-of-sample score — the engine's health. `stabled*` is the
    * same score over pairs the player can re-read, and is the one to quote.
@@ -479,12 +483,25 @@ function eligibility(
 }
 
 /** The published values for a species, as the solver's `pinned` option; `undefined` when off or absent. */
-async function pinnedFromPublished(species: string): Promise<StudyOptions['pinned']> {
+export async function pinnedFromPublished(species: string): Promise<StudyOptions['pinned']> {
   const published = await publishedImpactsFor(normalizeSpecies(species));
   if (!published) return undefined;
+  // A base was measured against the declarations of its attribute as they
+  // stood in the file. Once a gene edit has retired an entry, on the
+  // attribute it was published for or the one it now moves, that
+  // attribute's bases belong to another model: drop them with it.
+  const retired = new Set(published.applicable.retired);
+  const stale = new Set<string>();
+  for (const entry of [...published.file.impacts, ...published.file.swings]) {
+    const key = slotKey({ gene: entry.gene, expression: 'expression' in entry ? entry.expression : 'recessive' });
+    if (retired.has(key)) stale.add(entry.attribute);
+  }
+  for (const slot of published.slots) if (retired.has(slotKey(slot))) stale.add(slot.attribute);
   const bases = new Map<string, { value: number; folded: readonly string[] }>();
-  for (const base of published.file.bases)
+  for (const base of published.file.bases) {
+    if (stale.has(base.attribute)) continue;
     bases.set(`${base.attribute}\u0000${base.breed}`, { value: base.value, folded: base.folded ?? [] });
+  }
   return { slots: published.applicable.values, bases };
 }
 
@@ -518,13 +535,14 @@ export async function runAttributeStudy(
     `study ${normalizeSpecies(species)}: load ${Math.round(loaded - started)} ms, solve ${Math.round(solvedAt - loaded)} ms, ${corpus.subjects.length} subjects`,
   );
 
-  const totals = { slots: 0, found: 0, direct: 0, derived: 0, system: 0 };
+  const totals = { slots: 0, found: 0, pinned: 0, direct: 0, derived: 0, system: 0 };
   const validation = { tested: 0, exact: 0, stabledTested: 0, stabledExact: 0 };
   /** Per subject, how often each error size was seen across every attribute. */
   const pooled = new Map<string, Map<number, number>>();
   for (const study of studies) {
     totals.slots += study.slots;
     totals.found += study.findings.length;
+    totals.pinned += study.pinned;
     for (const finding of study.findings) {
       if (finding.tier === 'direct') totals.direct++;
       else if (finding.tier === 'system') totals.system++;
@@ -1022,7 +1040,7 @@ export async function liveGeneConfirmations(
  * eligibility rules in `loadStudyCorpus`, or the shape `persistMagnitudes`
  * writes all count as changing the solve.
  */
-const SOLVER_VERSION = 7;
+const SOLVER_VERSION = 8;
 
 /**
  * A durable fingerprint of everything the solve depends on.
@@ -1466,8 +1484,14 @@ export interface PublishedImpactsSummary {
   values: ReadonlyMap<string, number>;
   /** Entries whose gene declaration has changed since, so not applied. */
   retired: number;
-  /** Published values the player's own single-difference pairs read differently. */
+  /** Published values (effects and bases) the player's own animals read differently. */
   disputes: PinnedDispute[];
+  /**
+   * The values in force in the scoring shape, and the swing genes among
+   * them: the pinned slots are not in the run's findings, so `swingSplits`
+   * needs them to see every known effect on a chromosome.
+   */
+  pinned: { points: ReadonlyMap<string, number>; swingGenes: ReadonlySet<string> };
 }
 
 /** `null` when the published values are switched off or this build has none. */
@@ -1479,5 +1503,13 @@ export async function publishedImpactsSummary(species: string, run: StudyRun): P
     values: published.applicable.values,
     retired: published.applicable.retired.length,
     disputes: run.studies.flatMap((study) => study.pinnedDisputes),
+    pinned: {
+      points: published.applicable.points,
+      swingGenes: new Set(
+        published.file.swings
+          .map((swing) => swing.gene)
+          .filter((gene) => published.applicable.values.has(slotKey({ gene, expression: 'recessive' }))),
+      ),
+    },
   };
 }

@@ -64,7 +64,7 @@ const runWith = (contradictions: Contradiction[], more: Record<string, Contradic
       studyOf('enthusiasm', contradictions),
       ...Object.entries(more).map(([attribute, list]) => studyOf(attribute, list)),
     ],
-    totals: { slots: 1, found: 0, direct: 0, derived: 0, system: 0 },
+    totals: { slots: 1, found: 0, pinned: 0, direct: 0, derived: 0, system: 0 },
     validation: { tested: 0, exact: 0, stabledTested: 0, stabledExact: 0 },
     suspects: [],
     sharedBase: null,
