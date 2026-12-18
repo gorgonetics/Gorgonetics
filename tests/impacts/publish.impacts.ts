@@ -4,7 +4,7 @@
  * Runs the app's own study over the community catalogue alone. The database
  * starts empty, in memory: the gene templates come from `assets/`, the
  * catalogue is fetched from the live Firestore exactly as the Study tab's
- * refresh does, and the entries listed in `assets/impacts/excluded.json` are
+ * refresh does, and the entries listed in `tests/impacts/excluded.json` are
  * switched off before the solve. No player's pets are involved, so nothing
  * local can leak into the published numbers.
  *
@@ -17,7 +17,6 @@
  *
  * Costs about one Firestore read per catalogue entry, per species refresh.
  */
-import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -45,15 +44,6 @@ vi.mock('#lib/services/fileService.js', async (original) => ({
     readFileSync(resolve(ASSETS, path.replace(/^resources\/assets\//, '')), 'utf-8'),
 }));
 
-function commit(): string {
-  if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
-  try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf-8' }).trim();
-  } catch {
-    return '';
-  }
-}
-
 it('publishes the settled gene impacts', async () => {
   if (!existsSync(EXCLUSIONS_PATH)) {
     throw new Error(`${EXCLUSIONS_PATH} is missing: run \`pnpm impacts:exclusions\` on the maintainer's machine first`);
@@ -67,7 +57,6 @@ it('publishes the settled gene impacts', async () => {
   const { backfillParsedGeneEffectsIfNeeded, getGeneEffectsCached } = await import('#lib/services/geneService.js');
   const { refreshStudyCorpus, runAttributeStudy, STUDYABLE_SPECIES } = await import('#lib/services/studyService.js');
   const { buildEffectSlots } = await import('#lib/utils/attributeStudy.js');
-  const { sha256Hex } = await import('#lib/utils/hash.js');
   const { buildPublishedImpacts, samePublishedContent, serializePublishedImpacts, summarizePublishedImpacts } =
     await import('#lib/utils/publishedImpacts.js');
   await initDatabase();
@@ -99,31 +88,19 @@ it('publishes the settled gene impacts', async () => {
 
     const run = await runAttributeStudy(species);
     const slots = buildEffectSlots((await getGeneEffectsCached(species))?.effects ?? {});
-    const corpusLines = run.corpus.subjects
-      .map((s) => {
-        const attributes = Object.entries(s.attributes).sort(([a], [b]) => (a < b ? -1 : 1));
-        return `${s.id}\t${s.baselineGroup ?? s.breed}\t${JSON.stringify(attributes)}`;
-      })
-      .sort();
-    const file = buildPublishedImpacts({
+    const { file, run: summary } = buildPublishedImpacts({
       species,
       studies: run.studies,
       slots,
       sharedBase: run.sharedBase,
       generatedAt,
-      source: {
-        commit: commit(),
-        considered: refreshed.considered,
-        used: run.corpus.subjects.length,
-        excluded,
-        corpusHash: await sha256Hex(corpusLines.join('\n')),
-      },
+      corpus: { considered: refreshed.considered, used: run.corpus.subjects.length, excluded },
     });
 
     const path = resolve(IMPACTS_DIR, `${species}.json`);
     const before = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf-8')) as PublishedImpactsFile) : null;
     if (!before || !samePublishedContent(before, file)) writeFileSync(path, serializePublishedImpacts(file));
-    summaries.push(summarizePublishedImpacts(before, file));
+    summaries.push(summarizePublishedImpacts(before, file, summary));
   }
 
   const summary = `${summaries.join('\n\n')}\n`;

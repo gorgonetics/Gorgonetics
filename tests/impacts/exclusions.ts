@@ -1,13 +1,14 @@
 /**
- * `assets/impacts/excluded.json`: catalogue entries the published run must
+ * `tests/impacts/excluded.json`: catalogue entries the published run must
  * not learn from, copied out of the maintainer's database by
- * `pnpm impacts:exclusions`.
+ * `pnpm impacts:exclusions`. It is an input to the run, so it lives with the
+ * tooling rather than in `assets/`: nothing that ships needs it.
  */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const IMPACTS_DIR = resolve(fileURLToPath(new URL('../../assets/impacts', import.meta.url)));
-export const EXCLUSIONS_PATH = resolve(IMPACTS_DIR, 'excluded.json');
+export const EXCLUSIONS_PATH = resolve(fileURLToPath(new URL('./excluded.json', import.meta.url)));
 
 export interface ExcludedEntry {
   /** The catalogue id: SHA-256 of the genome file. */

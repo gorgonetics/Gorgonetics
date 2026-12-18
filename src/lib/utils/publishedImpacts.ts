@@ -5,7 +5,7 @@
  * answers became worth sharing as data in their own right. A release ships
  * one file per species under `assets/impacts/`, produced by
  * `pnpm impacts:publish` from the community catalogue alone, minus the
- * records listed in `assets/impacts/excluded.json`. Design:
+ * records listed in `tests/impacts/excluded.json`. Design:
  * docs/design/published-gene-impacts-v1.md.
  *
  * This module is the format: what goes in the file, how it is written so a
@@ -28,9 +28,13 @@
  * sign, breed), so a reader can retire an entry whose gene declaration has
  * changed since, instead of applying a magnitude to an effect it was never
  * measured on.
+ *
+ * The file is public data for anyone's use, so it holds the values and what
+ * is needed to apply them, nothing else. How the run went (corpus counts,
+ * validation, coverage) goes to the run's summary instead: see `PublishRun`.
  */
 
-import type { AttributeStudy, EffectSlot, Expression, FindingTier } from '#lib/utils/attributeStudy.js';
+import type { AttributeStudy, EffectSlot, Expression } from '#lib/utils/attributeStudy.js';
 import { slotKey } from '#lib/utils/attributeStudy.js';
 
 export const PUBLISHED_IMPACTS_SCHEMA = 1;
@@ -46,8 +50,6 @@ export interface PublishedImpact {
   breed: string;
   /** Signed integer points. */
   magnitude: number;
-  tier: FindingTier;
-  support: number;
 }
 
 /**
@@ -61,8 +63,6 @@ export interface PublishedSwing {
   sign: 1 | -1;
   breed: string;
   gap: number;
-  tier: FindingTier;
-  support: number;
 }
 
 export interface PublishedBase {
@@ -70,7 +70,6 @@ export interface PublishedBase {
   /** The baseline group: the breed, or the recorded breed inside a pool. */
   breed: string;
   value: number;
-  support: number;
   /**
    * Swing genes whose dominant effect sits inside this base, as the study
    * folds them (see `buildEffectSlots`). Omitted when none.
@@ -81,23 +80,8 @@ export interface PublishedBase {
 export interface PublishedImpactsFile {
   schema: number;
   species: string;
+  /** When the run was made; informational, never compared. */
   generatedAt: string;
-  source: {
-    /** Commit the run was made from; informational, never compared. */
-    commit: string;
-    /** Catalogue entries of this species examined. */
-    considered: number;
-    /** Animals the study learnt from. */
-    used: number;
-    /** Entries left out because they are listed in `excluded.json`. */
-    excluded: number;
-    /** SHA-256 over the animals used and their readings. */
-    corpusHash: string;
-  };
-  /** The study's out-of-sample score over the corpus, pooled across attributes. */
-  validation: { tested: number; exact: number };
-  /** Per attribute, the slots the gene table declares and how many are published. */
-  coverage: Record<string, { slots: number; published: number }>;
   impacts: PublishedImpact[];
   swings: PublishedSwing[];
   bases: PublishedBase[];
@@ -109,8 +93,19 @@ export interface BuildInput {
   slots: readonly EffectSlot[];
   /** `StudyRun.sharedBase`: null for a breed-scoped species. */
   sharedBase: { same: string[]; different: string[] } | null;
-  source: PublishedImpactsFile['source'];
+  /** The run's own counts, for its summary; none of them go in the file. */
+  corpus: { considered: number; used: number; excluded: number };
   generatedAt: string;
+}
+
+/** How a publish run went: for the PR body and the job log, never for the file. */
+export interface PublishRun {
+  corpus: BuildInput['corpus'];
+  /** The study's out-of-sample score over the corpus, pooled across attributes. */
+  validation: { tested: number; exact: number };
+  /** Gene effects the gene table declares, and how many of them are published. */
+  slots: number;
+  published: number;
 }
 
 const byKey =
@@ -119,12 +114,13 @@ const byKey =
     key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
 
 /** Build the file for one species from a finished study run. */
-export function buildPublishedImpacts(input: BuildInput): PublishedImpactsFile {
+export function buildPublishedImpacts(input: BuildInput): { file: PublishedImpactsFile; run: PublishRun } {
   const slotByKey = new Map(input.slots.map((slot) => [slotKey(slot), slot]));
   const impacts: PublishedImpact[] = [];
   const swings: PublishedSwing[] = [];
   const bases: PublishedBase[] = [];
-  const coverage: PublishedImpactsFile['coverage'] = {};
+  let slots = 0;
+  let publishedSlots = 0;
   const validation = { tested: 0, exact: 0 };
   const pooledSame = input.sharedBase ? new Set(input.sharedBase.same) : null;
 
@@ -146,8 +142,6 @@ export function buildPublishedImpacts(input: BuildInput): PublishedImpactsFile {
           sign: slot.sign,
           breed: slot.breed,
           gap: finding.magnitude,
-          tier: finding.tier,
-          support: finding.support,
         });
         continue;
       }
@@ -158,11 +152,10 @@ export function buildPublishedImpacts(input: BuildInput): PublishedImpactsFile {
         sign: slot.sign,
         breed: slot.breed,
         magnitude: finding.magnitude,
-        tier: finding.tier,
-        support: finding.support,
       });
     }
-    coverage[study.attribute] = { slots: study.slots, published };
+    slots += study.slots;
+    publishedSlots += published;
 
     if (pooledSame && !pooledSame.has(study.attribute)) continue;
     const folded = [...(study.baselines.folded ?? [])].sort();
@@ -172,7 +165,6 @@ export function buildPublishedImpacts(input: BuildInput): PublishedImpactsFile {
         attribute: study.attribute,
         breed: reading.breed,
         value: reading.min,
-        support: reading.support,
         ...(folded.length > 0 ? { folded } : {}),
       });
     }
@@ -181,18 +173,17 @@ export function buildPublishedImpacts(input: BuildInput): PublishedImpactsFile {
   impacts.sort(byKey((i) => `${i.gene}:${i.expression}`));
   swings.sort(byKey((s) => s.gene));
   bases.sort(byKey((b) => `${b.attribute}\u0000${b.breed}`));
-  const sortedCoverage = Object.fromEntries(Object.entries(coverage).sort(byKey(([attribute]) => attribute)));
 
   return {
-    schema: PUBLISHED_IMPACTS_SCHEMA,
-    species: input.species,
-    generatedAt: input.generatedAt,
-    source: input.source,
-    validation,
-    coverage: sortedCoverage,
-    impacts,
-    swings,
-    bases,
+    file: {
+      schema: PUBLISHED_IMPACTS_SCHEMA,
+      species: input.species,
+      generatedAt: input.generatedAt,
+      impacts,
+      swings,
+      bases,
+    },
+    run: { corpus: input.corpus, validation, slots, published: publishedSlots },
   };
 }
 
@@ -203,17 +194,11 @@ export function buildPublishedImpacts(input: BuildInput): PublishedImpactsFile {
 export function serializePublishedImpacts(file: PublishedImpactsFile): string {
   const rows = (items: readonly object[]): string =>
     items.length === 0 ? '[]' : `[\n${items.map((item) => `    ${JSON.stringify(item)}`).join(',\n')}\n  ]`;
-  const coverage = Object.entries(file.coverage)
-    .map(([attribute, value]) => `    ${JSON.stringify(attribute)}: ${JSON.stringify(value)}`)
-    .join(',\n');
   return [
     '{',
     `  "schema": ${file.schema},`,
     `  "species": ${JSON.stringify(file.species)},`,
     `  "generatedAt": ${JSON.stringify(file.generatedAt)},`,
-    `  "source": ${JSON.stringify(file.source)},`,
-    `  "validation": ${JSON.stringify(file.validation)},`,
-    `  "coverage": ${coverage ? `{\n${coverage}\n  }` : '{}'},`,
     `  "impacts": ${rows(file.impacts)},`,
     `  "swings": ${rows(file.swings)},`,
     `  "bases": ${rows(file.bases)}`,
@@ -223,12 +208,11 @@ export function serializePublishedImpacts(file: PublishedImpactsFile): string {
 }
 
 /**
- * Whether two files say the same thing. The run's time and commit are left
- * out, so rerunning over an unchanged corpus is not a change.
+ * Whether two files say the same thing. The run's time is left out, so
+ * rerunning over an unchanged corpus is not a change.
  */
 export function samePublishedContent(a: PublishedImpactsFile, b: PublishedImpactsFile): boolean {
-  const strip = (file: PublishedImpactsFile) =>
-    serializePublishedImpacts({ ...file, generatedAt: '', source: { ...file.source, commit: '' } });
+  const strip = (file: PublishedImpactsFile) => serializePublishedImpacts({ ...file, generatedAt: '' });
   return strip(a) === strip(b);
 }
 
@@ -275,16 +259,18 @@ export function diffPublishedImpacts(
 }
 
 /** A Markdown summary of one species' run, for the PR body and the job log. */
-export function summarizePublishedImpacts(before: PublishedImpactsFile | null, after: PublishedImpactsFile): string {
+export function summarizePublishedImpacts(
+  before: PublishedImpactsFile | null,
+  after: PublishedImpactsFile,
+  run: PublishRun,
+): string {
   const changes = diffPublishedImpacts(before, after);
-  const totalSlots = Object.values(after.coverage).reduce((sum, c) => sum + c.slots, 0);
-  const totalPublished = Object.values(after.coverage).reduce((sum, c) => sum + c.published, 0);
-  const { tested, exact } = after.validation;
+  const { tested, exact } = run.validation;
   const lines = [
     `### ${after.species}`,
     '',
-    `- Corpus: ${after.source.used} animals used of ${after.source.considered} catalogue entries, ${after.source.excluded} excluded by \`excluded.json\`.`,
-    `- Published: ${after.impacts.length} effects and ${after.swings.length} swing gaps (${totalPublished} of ${totalSlots} declared slots), ${after.bases.length} exact base values.`,
+    `- Corpus: ${run.corpus.used} animals used of ${run.corpus.considered} catalogue entries, ${run.corpus.excluded} excluded by \`excluded.json\`.`,
+    `- Published: ${after.impacts.length} effects and ${after.swings.length} swing gaps (${run.published} of ${run.slots} declared slots), ${after.bases.length} exact base values.`,
     `- Validation: ${exact} of ${tested} held-out predictions exact${tested > 0 ? ` (${((100 * exact) / tested).toFixed(1)}%)` : ''}.`,
   ];
   const changed = changes.filter((c) => c.before !== null && c.after !== null);
@@ -318,9 +304,7 @@ export function summarizePublishedImpacts(before: PublishedImpactsFile | null, a
 // ── Reading the file in the app ─────────────────────────────────────────────
 
 const GENE_ID = /^[0-9]{2}[A-Z][0-9]$/;
-const TIERS: ReadonlySet<string> = new Set(['direct', 'derived', 'system']);
 const isSign = (v: unknown): v is 1 | -1 => v === 1 || v === -1;
-const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 
 function validImpact(e: Partial<PublishedImpact>): boolean {
   return (
@@ -330,10 +314,7 @@ function validImpact(e: Partial<PublishedImpact>): boolean {
     typeof e.attribute === 'string' &&
     isSign(e.sign) &&
     typeof e.breed === 'string' &&
-    Number.isInteger(e.magnitude) &&
-    typeof e.tier === 'string' &&
-    TIERS.has(e.tier) &&
-    isCount(e.support)
+    Number.isInteger(e.magnitude)
   );
 }
 
@@ -344,10 +325,7 @@ function validSwing(e: Partial<PublishedSwing>): boolean {
     typeof e.attribute === 'string' &&
     isSign(e.sign) &&
     typeof e.breed === 'string' &&
-    Number.isInteger(e.gap) &&
-    typeof e.tier === 'string' &&
-    TIERS.has(e.tier) &&
-    isCount(e.support)
+    Number.isInteger(e.gap)
   );
 }
 
@@ -356,7 +334,6 @@ function validBase(e: Partial<PublishedBase>): boolean {
     typeof e.attribute === 'string' &&
     typeof e.breed === 'string' &&
     Number.isInteger(e.value) &&
-    isCount(e.support) &&
     (e.folded === undefined || (Array.isArray(e.folded) && e.folded.every((g) => typeof g === 'string')))
   );
 }

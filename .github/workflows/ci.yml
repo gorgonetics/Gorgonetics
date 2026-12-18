@@ -39,9 +39,11 @@ jobs:
         run: pnpm build
 
       - name: Verify bundled-asset mirrors match canonical
+        # Only .json is mirrored (scripts/sync-bundled-assets.mjs); the
+        # README in assets/impacts/ ships in the genes zip, not the app.
         run: |
-          diff -r --exclude='.*' assets src-tauri/resources/assets
-          diff -r --exclude='.*' assets src/static/assets
+          diff -r --exclude='.*' --exclude='*.md' assets src-tauri/resources/assets
+          diff -r --exclude='.*' --exclude='*.md' assets src/static/assets
           diff -r --exclude='.*' data src-tauri/resources/data
           diff -r --exclude='.*' data src/static/data
 

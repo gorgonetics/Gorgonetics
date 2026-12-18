@@ -78,13 +78,13 @@ function input(overrides: Partial<BuildInput> = {}): BuildInput {
     slots,
     sharedBase: null,
     generatedAt: '2026-12-17T00:00:00Z',
-    source: { commit: 'abc', considered: 10, used: 8, excluded: 1, corpusHash: 'h' },
+    corpus: { considered: 10, used: 8, excluded: 1 },
     ...overrides,
   };
 }
 
 describe('buildPublishedImpacts', () => {
-  const file = buildPublishedImpacts(input());
+  const { file, run } = buildPublishedImpacts(input());
 
   it('keeps both expressions of a gene as separate entries, with their declarations', () => {
     expect(file.impacts).toEqual([
@@ -101,81 +101,87 @@ describe('buildPublishedImpacts', () => {
 
   it('leaves out a finding with any dissent', () => {
     expect(file.impacts.some((i) => i.gene === '01A2')).toBe(false);
-    expect(file.coverage.toughness).toEqual({ slots: 4, published: 0 });
+    expect(run).toMatchObject({ slots: 16, published: 3 });
   });
 
   it('publishes a swing gene only as its gap', () => {
-    expect(file.swings).toEqual([
-      { gene: '01A4', attribute: 'enthusiasm', sign: 1, breed: '', gap: 7, tier: 'direct', support: 3 },
-    ]);
+    expect(file.swings).toEqual([{ gene: '01A4', attribute: 'enthusiasm', sign: 1, breed: '', gap: 7 }]);
     expect(file.impacts.some((i) => i.gene === '01A4')).toBe(false);
   });
 
   it('publishes exact bases only, recording folded swing genes', () => {
     expect(file.bases).toEqual([
-      { attribute: 'enthusiasm', breed: 'Paint', value: 12, support: 10, folded: ['01A4'] },
-      { attribute: 'temperament', breed: 'Paint', value: 30, support: 10 },
+      { attribute: 'enthusiasm', breed: 'Paint', value: 12, folded: ['01A4'] },
+      { attribute: 'temperament', breed: 'Paint', value: 30 },
     ]);
   });
 
   it('for a pooled species, publishes bases only where the breeds share one', () => {
-    const pooled = buildPublishedImpacts(input({ sharedBase: { same: ['temperament'], different: ['enthusiasm'] } }));
+    const { file: pooled } = buildPublishedImpacts(
+      input({ sharedBase: { same: ['temperament'], different: ['enthusiasm'] } }),
+    );
     expect(pooled.bases.map((b) => b.attribute)).toEqual(['temperament']);
   });
 
-  it('sums validation across attributes', () => {
-    expect(file.validation).toEqual({ tested: 40, exact: 36 });
+  it('sums validation across attributes, for the summary only', () => {
+    expect(run.validation).toEqual({ tested: 40, exact: 36 });
+  });
+
+  it('keeps how the run went out of the file', () => {
+    expect(Object.keys(file)).toEqual(['schema', 'species', 'generatedAt', 'impacts', 'swings', 'bases']);
+    expect(Object.keys(file.impacts[0])).toEqual(['gene', 'expression', 'attribute', 'sign', 'breed', 'magnitude']);
   });
 });
 
 describe('serializing and comparing', () => {
   it('round-trips through JSON', () => {
-    const file = buildPublishedImpacts(input());
+    const { file } = buildPublishedImpacts(input());
     expect(JSON.parse(serializePublishedImpacts(file))).toEqual(file);
   });
 
   it('writes one line per entry', () => {
-    const text = serializePublishedImpacts(buildPublishedImpacts(input()));
+    const text = serializePublishedImpacts(buildPublishedImpacts(input()).file);
     expect(text).toContain('\n    {"gene":"01A1","expression":"dominant",');
   });
 
-  it('ignores the run time and commit when comparing', () => {
-    const a = buildPublishedImpacts(input());
-    const b = buildPublishedImpacts(
-      input({ generatedAt: '2027-01-01T00:00:00Z', source: { ...a.source, commit: 'def' } }),
+  it('ignores the run time and corpus counts when comparing', () => {
+    const { file: a } = buildPublishedImpacts(input());
+    const { file: b } = buildPublishedImpacts(
+      input({ generatedAt: '2027-01-01T00:00:00Z', corpus: { considered: 11, used: 9, excluded: 1 } }),
     );
     expect(samePublishedContent(a, b)).toBe(true);
-    const c = buildPublishedImpacts(input({ source: { ...a.source, used: 9 } }));
+    const c = structuredClone(a);
+    c.impacts[0].magnitude = -3;
     expect(samePublishedContent(a, c)).toBe(false);
   });
 });
 
 describe('diff and summary', () => {
-  const before = buildPublishedImpacts(input());
+  const { file: before, run } = buildPublishedImpacts(input());
 
   it('reports changed, new and dropped values', () => {
     const after = structuredClone(before);
     after.impacts[0].magnitude = -3;
     after.impacts.splice(1, 1);
-    after.bases.push({ attribute: 'virility', breed: 'Paint', value: 40, support: 2 });
+    after.bases.push({ attribute: 'virility', breed: 'Paint', value: 40 });
     expect(diffPublishedImpacts(before, after)).toEqual([
       { kind: 'impact', key: '01A1 dominant', before: -2, after: -3 },
       { kind: 'impact', key: '01A1 recessive', before: 5, after: null },
       { kind: 'base', key: 'Paint virility', before: null, after: 40 },
     ]);
-    const summary = summarizePublishedImpacts(before, after);
+    const summary = summarizePublishedImpacts(before, after, run);
     expect(summary).toContain('1 new, 1 changed, 1 dropped');
     expect(summary).toContain('| impact | 01A1 dominant | -2 | -3 |');
   });
 
   it('says so when nothing changed, and when there was no file before', () => {
-    expect(summarizePublishedImpacts(before, before)).toContain('No value changed');
-    expect(summarizePublishedImpacts(null, before)).toContain('First published file');
+    expect(summarizePublishedImpacts(before, before, run)).toContain('No value changed');
+    expect(summarizePublishedImpacts(null, before, run)).toContain('First published file');
   });
 });
 
 describe('reading the file in the app', () => {
-  const text = serializePublishedImpacts(buildPublishedImpacts(input()));
+  const text = serializePublishedImpacts(buildPublishedImpacts(input()).file);
 
   it('parses a file it wrote', () => {
     expect(parsePublishedImpacts(text, 'horse')).toEqual(JSON.parse(text));
@@ -189,7 +195,7 @@ describe('reading the file in the app', () => {
   });
 
   it('applies entries whose declaration still matches, swings as gap and zero', () => {
-    const applied = applicablePublished(buildPublishedImpacts(input()), slots);
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, slots);
     expect([...applied.points]).toEqual([
       ['01A1:dominant', -2],
       ['01A1:recessive', 5],
@@ -212,7 +218,7 @@ describe('reading the file in the app', () => {
       slots[2],
       { gene: '01A4', expression: 'recessive', attribute: 'enthusiasm', sign: 1, breed: '' },
     ];
-    const applied = applicablePublished(buildPublishedImpacts(input()), changed);
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, changed);
     expect(applied.points.size).toBe(0);
     expect(applied.retired).toEqual(['01A1:dominant', '01A1:recessive', '01A4:recessive']);
   });
