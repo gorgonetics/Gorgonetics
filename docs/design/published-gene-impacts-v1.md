@@ -42,6 +42,8 @@ The **Gene impacts** workflow (`.github/workflows/gene-impacts.yml`, manual trig
 
 ## 3. Format (schema 1)
 
+The user-facing description of every field is `assets/impacts/README.md`, which ships in the genes zip next to the files. Keep it in step with any format change.
+
 One file per species. Top level: `schema`, `species`, `generatedAt`, `source` (commit, catalogue entries considered, animals used, entries excluded, a SHA-256 over the animals used and their readings), `validation` (held-out predictions tested and exact, pooled), `coverage` (per attribute: declared slots, published), then three lists, one entry per line:
 
 - **`impacts`**: one entry per gene **and expression**. A gene whose dominant and recessive effects are on different attributes (most of chromosome 1, for example) has two entries. Fields: `gene`, `expression`, `attribute`, `sign`, `breed`, `magnitude` (signed points), `tier`, `support`. Published only when the study found it with no dissent.
