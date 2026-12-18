@@ -59,6 +59,6 @@ Some genes have both effects on the same attribute with opposite signs, for exam
 | --- | --- |
 | `attribute`, `breed` | Which base this is. |
 | `value` | The base, in points. Only exact values are published. |
-| `folded` | Swing genes (see above) whose dominant effect is counted inside this base. Because only their gap is known, the base absorbs the dominant effect and the gap is added when the recessive effect shows. Missing when there are none. |
+| `folded` | Swing genes (see above) whose dominant effect is counted inside this base. Because only their gap is known, the base absorbs the dominant effect and the gap is added when the recessive effect shows. A breed-specific swing gene is listed only on its own breed's bases. A gene can be listed here without a `swings` entry: its gap isn't known yet, so neither is the attribute of an animal that shows its recessive effect. Missing when there are none. |
 
 For beewasps, Bee and Wasp are studied together. A base is only published where the data shows both share it.

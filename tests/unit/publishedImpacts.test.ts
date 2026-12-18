@@ -114,6 +114,29 @@ describe('buildPublishedImpacts', () => {
     ]);
   });
 
+  it('lists a breed-locked swing gene as folded only on its own breed', () => {
+    const { file: locked } = buildPublishedImpacts(
+      input({
+        slots: [
+          ...slots,
+          { gene: '01A6', expression: 'recessive', attribute: 'enthusiasm', sign: 1, breed: 'Paint', swing: true },
+        ],
+        studies: [
+          study(
+            'enthusiasm',
+            [],
+            [reading({ breed: 'Paint', value: 12 }), reading({ breed: 'Calico', value: 10 })],
+            ['01A4', '01A6'],
+          ),
+        ],
+      }),
+    );
+    expect(locked.bases).toEqual([
+      { attribute: 'enthusiasm', breed: 'Calico', value: 10, folded: ['01A4'] },
+      { attribute: 'enthusiasm', breed: 'Paint', value: 12, folded: ['01A4', '01A6'] },
+    ]);
+  });
+
   it('for a pooled species, publishes bases only where the breeds share one', () => {
     const { file: pooled } = buildPublishedImpacts(
       input({ sharedBase: { same: ['temperament'], different: ['enthusiasm'] } }),
@@ -169,7 +192,22 @@ describe('diff and summary', () => {
     ]);
     const summary = summarizePublishedImpacts(before, after, run);
     expect(summary).toContain('1 new, 1 changed, 1 dropped');
-    expect(summary).toContain('| impact | 01A1 dominant | -2 | -3 |');
+    expect(summary).toContain('| impact | 01A1 dominant | -2 | -3 |  |');
+  });
+
+  it('reports an entry whose declaration or folded list changed, even at the same value', () => {
+    const after = structuredClone(before);
+    after.impacts[0].attribute = 'toughness';
+    after.bases[0].folded = ['01A4', '01C3'];
+    expect(samePublishedContent(before, after)).toBe(false);
+    expect(diffPublishedImpacts(before, after)).toEqual([
+      { kind: 'impact', key: '01A1 dominant', before: -2, after: -2, detail: 'attribute: virility → toughness' },
+      { kind: 'base', key: 'Paint enthusiasm', before: 12, after: 12, detail: 'folded: [01A4] → [01A4, 01C3]' },
+    ]);
+    const summary = summarizePublishedImpacts(before, after, run);
+    expect(summary).not.toContain('No value changed');
+    expect(summary).toContain('0 new, 2 changed, 0 dropped');
+    expect(summary).toContain('need a look before merging');
   });
 
   it('says so when nothing changed, and when there was no file before', () => {
