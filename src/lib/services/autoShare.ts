@@ -23,6 +23,7 @@
  */
 import { get } from 'svelte/store';
 import { isPlaceholderConfig } from '#lib/firebase.js';
+import { getDb } from '#lib/services/database.js';
 import { pets } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
 import type { Pet } from '#lib/types/index.js';
@@ -174,10 +175,27 @@ async function shareFingerprint(pet: Pet, extras: ShareExtras): Promise<string> 
  * is shared like a stable read shares it (`unreviewedShareOptions`), and the
  * catalogue dedupes, so a pet that is already up to date costs reads only.
  * Failed pets keep their old fingerprint and are tried on the next sweep.
+ * Wild, demo, read-only and community-imported pets are never swept.
  * Runs in the same queue as read shares. Never rejects.
  */
 export function sweepAutoShare(): Promise<BulkUploadSummary | null> {
   return enqueue(runSweep);
+}
+
+/**
+ * Hashes of pets imported from the community catalogue. They are another
+ * player's entries: re-sharing them would append a correction to it.
+ */
+async function communityHashes(): Promise<Set<string>> {
+  const rows = await getDb().select<{ content_hash: string }[]>(
+    "SELECT content_hash FROM imported_files WHERE source_path LIKE 'community:%'",
+  );
+  return new Set(rows.map((r) => r.content_hash));
+}
+
+/** Wild, demo and read-only pets are never the player's to share. */
+function sweepable(pet: Pet): boolean {
+  return !pet.wild && !pet.is_demo && !pet.readonly;
 }
 
 async function runSweep(): Promise<BulkUploadSummary | null> {
@@ -187,8 +205,9 @@ async function runSweep(): Promise<BulkUploadSummary | null> {
     const synced: Record<string, string> =
       stored && typeof stored === 'object' ? { ...(stored as Record<string, string>) } : {};
     const due: Array<{ pet: Pet; extras: ShareExtras; fingerprint: string }> = [];
+    const fromCommunity = await communityHashes();
     for (const pet of get(pets)) {
-      if (!pet.content_hash) continue;
+      if (!pet.content_hash || !sweepable(pet) || fromCommunity.has(pet.content_hash)) continue;
       const extras = await loadShareExtras(pet.content_hash).catch(() => ({}) as ShareExtras);
       const fingerprint = await shareFingerprint(pet, extras);
       if (synced[pet.content_hash] !== fingerprint) due.push({ pet, extras, fingerprint });

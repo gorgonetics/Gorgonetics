@@ -20,6 +20,7 @@ const h = vi.hoisted(() => {
     placeholder: false,
     settings: makeStore<Record<string, unknown>>({}),
     pets: makeStore<Array<Record<string, unknown>>>([]),
+    selectCommunity: async (_sql?: string) => [] as Array<{ content_hash: string }>,
   };
 });
 
@@ -39,6 +40,7 @@ vi.mock('#lib/services/shareService.js', () => ({
   uploadPets: vi.fn(),
   sanitizeTags: (tags: unknown) => (Array.isArray(tags) ? tags : []),
 }));
+vi.mock('#lib/services/database.js', () => ({ getDb: () => ({ select: h.selectCommunity }) }));
 vi.mock('#lib/services/shareExtrasService.js', () => ({ loadShareExtras: vi.fn(async () => ({})) }));
 
 import {
@@ -263,6 +265,32 @@ describe('sweepAutoShare', () => {
     h.placeholder = false;
     h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true });
     h.pets.set([A, B, C]);
+    h.selectCommunity = async () => [];
+  });
+
+  it('skips pets imported from the community catalogue', async () => {
+    uploadAll();
+    const queries: string[] = [];
+    h.selectCommunity = async (sql?: string) => {
+      queries.push(sql ?? '');
+      return [{ content_hash: 'hash-b' }];
+    };
+    await sweepAutoShare();
+    expect(queries[0]).toContain("LIKE 'community:%'");
+    expect(uploadPetsMock.mock.calls[0][0].map((p) => p.id)).toEqual([1, 6]);
+    expect(stored()).not.toHaveProperty('hash-b');
+  });
+
+  it('skips wild, demo and read-only pets', async () => {
+    uploadAll();
+    h.pets.set([
+      A,
+      { ...B, wild: true },
+      { ...C, is_demo: true },
+      { ...C, id: 7, content_hash: 'hash-d', readonly: true },
+    ]);
+    await sweepAutoShare();
+    expect(uploadPetsMock.mock.calls[0][0].map((p) => p.id)).toEqual([1]);
   });
 
   it('checks every pet on the first sweep, each with the read-share options', async () => {
