@@ -92,6 +92,10 @@ pnpm test:e2e                     # Playwright E2E tests
 pnpm test:e2e:headed              # E2E tests with visible browser
 pnpm test:e2e:ui                  # Playwright UI mode
 
+# Published gene impacts (docs/design/published-gene-impacts-v1.md)
+pnpm impacts:exclusions           # Copy "use for studies" flags from your local DB to tests/impacts/excluded.json
+pnpm impacts:publish              # Community-only study → assets/impacts/<species>.json (or run the Gene impacts workflow)
+
 # Build
 pnpm tauri:build                  # Production app bundle (.app/.dmg)
 pnpm tauri:build:windows          # Cross-compile Windows installer from macOS/Linux

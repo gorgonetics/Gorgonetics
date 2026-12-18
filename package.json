@@ -28,6 +28,8 @@
     "test:e2e": "playwright test",
     "measure:bases": "svelte-kit sync && vitest run --config vitest.measure.config.js tests/measure/baseBounds.measure.ts --disableConsoleIntercept",
     "measure:study": "svelte-kit sync && vitest run --config vitest.measure.config.js tests/measure/studyTime.measure.ts --disableConsoleIntercept",
+    "impacts:exclusions": "svelte-kit sync && vitest run --config vitest.impacts.config.js tests/impacts/exportExclusions.impacts.ts --disableConsoleIntercept",
+    "impacts:publish": "svelte-kit sync && vitest run --config vitest.impacts.config.js tests/impacts/publish.impacts.ts --disableConsoleIntercept",
     "measure:appearance": "svelte-kit sync && vitest run --config vitest.measure.config.js tests/measure/appearanceProbe.measure.ts --disableConsoleIntercept",
     "test:e2e:headed": "playwright test --headed",
     "screenshots": "node scripts/capture-quickstart-screenshots.mjs",
