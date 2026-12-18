@@ -29,17 +29,29 @@ vi.mock('#lib/firebase.js', () => ({
   },
 }));
 
-vi.mock('#lib/stores/settings.js', () => ({ settings: h.settings.store }));
+vi.mock('#lib/stores/settings.js', () => ({
+  settings: h.settings.store,
+  settingsActions: { update: vi.fn(async () => {}) },
+}));
 vi.mock('#lib/stores/pets.js', () => ({ pets: h.pets.store }));
-vi.mock('#lib/services/shareService.js', () => ({ uploadPet: vi.fn(), uploadPets: vi.fn() }));
+vi.mock('#lib/services/shareService.js', () => ({
+  uploadPet: vi.fn(),
+  uploadPets: vi.fn(),
+  sanitizeTags: (tags: unknown) => (Array.isArray(tags) ? tags : []),
+}));
+vi.mock('#lib/services/shareExtrasService.js', () => ({ loadShareExtras: vi.fn(async () => ({})) }));
 
 import {
   AUTO_SHARE_ON_IMPORT,
+  AUTO_SHARE_SYNCED,
   autoShareImportedPets,
   autoShareReadPet,
   summarizeAutoShare,
+  sweepAutoShare,
 } from '#lib/services/autoShare.js';
+import { loadShareExtras } from '#lib/services/shareExtrasService.js';
 import { uploadPet, uploadPets } from '#lib/services/shareService.js';
+import { settingsActions } from '#lib/stores/settings.js';
 
 const uploadPetsMock = vi.mocked(uploadPets);
 
@@ -211,5 +223,105 @@ describe('autoShareReadPet', () => {
     release();
     await Promise.all([first, second]);
     expect(order).toEqual(['first start', 'first end', 'second start']);
+  });
+});
+
+describe('sweepAutoShare', () => {
+  const A = { ...STRUCTURED_1, content_hash: 'hash-a', tags: [] };
+  const B = { ...UNSTRUCTURED_2, content_hash: 'hash-b', tags: [], attributes_measured: true };
+  const C = { id: 6, name: 'No Readings', species: 'Horse', notes: '', content_hash: 'hash-c', tags: [] };
+  const updateMock = vi.mocked(settingsActions.update);
+
+  /** Runs uploadPet for each listed pet, then reports `status` for all of them. */
+  function uploadAll(status: 'created' | 'already-shared' | 'failed' = 'created') {
+    uploadPetsMock.mockImplementation(async (list, opts) => {
+      const items = [];
+      for (const p of list) {
+        await opts?.upload?.(p as never);
+        items.push({
+          petId: p.id,
+          petName: p.name,
+          status,
+          ...(status === 'failed' ? {} : { contentHash: p.content_hash }),
+        });
+      }
+      return summary({ items } as never);
+    });
+  }
+
+  /** The fingerprints the last sweep stored. */
+  function stored(): Record<string, string> {
+    return updateMock.mock.calls.at(-1)?.[1] as Record<string, string>;
+  }
+
+  beforeEach(() => {
+    uploadPetsMock.mockReset();
+    vi.mocked(uploadPet).mockReset();
+    updateMock.mockClear();
+    vi.mocked(loadShareExtras).mockReset();
+    vi.mocked(loadShareExtras).mockResolvedValue({});
+    h.placeholder = false;
+    h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true });
+    h.pets.set([A, B, C]);
+  });
+
+  it('checks every pet on the first sweep, each with the read-share options', async () => {
+    uploadAll();
+    await sweepAutoShare();
+    expect(uploadPetsMock.mock.calls[0][0].map((p) => p.id)).toEqual([1, 2, 6]);
+    expect(vi.mocked(uploadPet).mock.calls.map((c) => c[2])).toEqual([
+      { extras: {} },
+      { extras: {} },
+      { onlyIfShared: true, keepPublishedMetadata: true, extras: {} },
+    ]);
+    expect(Object.keys(stored()).sort()).toEqual(['hash-a', 'hash-b', 'hash-c']);
+  });
+
+  it('skips pets unchanged since the last sweep and re-shares changed ones', async () => {
+    uploadAll();
+    await sweepAutoShare();
+    h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: stored() });
+    uploadPetsMock.mockClear();
+
+    expect(await sweepAutoShare()).toBeNull();
+    expect(uploadPetsMock).not.toHaveBeenCalled();
+
+    h.pets.set([{ ...A, intelligence: 70 }, B, C]);
+    vi.mocked(loadShareExtras).mockImplementation(async (hash) =>
+      hash === 'hash-c' ? { father: 'X', mother: 'Y' } : {},
+    );
+    await sweepAutoShare();
+    expect(uploadPetsMock.mock.calls[0][0].map((p) => p.id)).toEqual([1, 6]);
+  });
+
+  it('keeps failed pets unrecorded so the next sweep retries them', async () => {
+    uploadAll('failed');
+    await sweepAutoShare();
+    expect(stored()).toEqual({});
+  });
+
+  it('drops fingerprints of pets no longer in the collection', async () => {
+    uploadAll();
+    h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: { gone: 'x' } });
+    await sweepAutoShare();
+    expect(stored()).not.toHaveProperty('gone');
+  });
+
+  it('strips notes from what it publishes', async () => {
+    uploadAll();
+    await sweepAutoShare();
+    expect(uploadPetsMock.mock.calls[0][0].every((p) => p.notes === '')).toBe(true);
+  });
+
+  it('does nothing when auto-share is off', async () => {
+    h.settings.set({});
+    expect(await sweepAutoShare()).toBeNull();
+    expect(uploadPetsMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it('never rejects', async () => {
+    uploadPetsMock.mockRejectedValue(new Error('boom'));
+    expect(await sweepAutoShare()).toBeNull();
   });
 });

@@ -37,6 +37,9 @@ const SETTING_DEFAULTS: Record<string, unknown> = {
   // Privacy-sensitive: sharing publishes a pet to the public catalogue, so this
   // stays OFF unless the user explicitly opts in. See autoShare.ts.
   'community.autoShareOnImport': false,
+  // content_hash -> fingerprint of what auto-share last checked for that pet,
+  // so the background sweep only re-shares pets that changed. See autoShare.ts.
+  'community.autoShareSynced': {},
   // Random ID made on the first gene report and never sent: it only salts
   // report doc IDs so one install counts once per proposal. See
   // geneReportService.ts.

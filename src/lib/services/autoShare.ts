@@ -24,9 +24,14 @@
 import { get } from 'svelte/store';
 import { isPlaceholderConfig } from '#lib/firebase.js';
 import { pets } from '#lib/stores/pets.js';
-import { settings } from '#lib/stores/settings.js';
+import { settings, settingsActions } from '#lib/stores/settings.js';
+import type { Pet } from '#lib/types/index.js';
+import { sha256Hex } from '#lib/utils/hash.js';
+import { ATTRIBUTE_KEYS } from '#lib/utils/sharedPet.js';
+import type { ShareExtras } from '#lib/utils/shareExtras.js';
 import { parseStructuredPetName } from './nameParser.js';
-import { type BulkUploadSummary, uploadPet, uploadPets } from './shareService.js';
+import { loadShareExtras } from './shareExtrasService.js';
+import { type BulkUploadSummary, sanitizeTags, type UploadPetOptions, uploadPet, uploadPets } from './shareService.js';
 
 /** Settings key for the opt-in toggle. */
 export const AUTO_SHARE_ON_IMPORT = 'community.autoShareOnImport';
@@ -83,8 +88,37 @@ export function summarizeAutoShare(summary: BulkUploadSummary | null): string | 
   return parts.length > 0 ? parts.join(', ') : null;
 }
 
-/** Shares started by stable reads, run one after another. */
+/**
+ * Settings key: content_hash -> fingerprint of what auto-share last checked
+ * against the catalogue for that pet (see `sweepAutoShare`).
+ */
+export const AUTO_SHARE_SYNCED = 'community.autoShareSynced';
+
+/**
+ * Shares started by stable reads and sweeps, run one after another, so two
+ * runs can't both see the old entry and append the same correction twice.
+ */
 let readShareTail: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = readShareTail.then(task);
+  readShareTail = run.catch(() => undefined);
+  return run;
+}
+
+/** True when the pet's attributes are readings, not all-50 defaults. */
+function attributesMeasured(pet: Pet): boolean {
+  return pet.attributes_measured === true || parseStructuredPetName(pet.name, pet.species) !== null;
+}
+
+/**
+ * Upload options for a share nobody reviewed: a pet with measured attributes
+ * is shared in full, first share included; any other pet only gets a
+ * correction to an entry already in the catalogue, keeping its attributes.
+ */
+function unreviewedShareOptions(pet: Pet): UploadPetOptions {
+  return attributesMeasured(pet) ? {} : { onlyIfShared: true, keepPublishedMetadata: true };
+}
 
 /**
  * After a stable read, publish this pet with what was read (look, mutations,
@@ -99,17 +133,14 @@ let readShareTail: Promise<unknown> = Promise.resolve();
  * same correction twice. Never rejects.
  */
 export function autoShareReadPet(petId: number): Promise<BulkUploadSummary | null> {
-  const run = readShareTail.then(() => shareReadPet(petId));
-  readShareTail = run;
-  return run;
+  return enqueue(() => shareReadPet(petId));
 }
 
 async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
   if (!autoShareEnabled()) return null;
   const pet = get(pets).find((p) => p.id === petId);
   if (!pet) return null;
-  const measured = pet.attributes_measured === true || parseStructuredPetName(pet.name, pet.species) !== null;
-  const options = measured ? {} : { onlyIfShared: true, keepPublishedMetadata: true };
+  const options = unreviewedShareOptions(pet);
   try {
     return await uploadPets([{ ...pet, notes: '' }], {
       maxQuotaRetries: 5,
@@ -117,6 +148,78 @@ async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
     });
   } catch (err) {
     console.warn('auto-share after a stable read failed:', err);
+    return null;
+  }
+}
+
+/** Fingerprint of everything auto-share would publish for this pet. */
+async function shareFingerprint(pet: Pet, extras: ShareExtras): Promise<string> {
+  const record = pet as unknown as Record<string, unknown>;
+  return sha256Hex(
+    JSON.stringify({
+      measured: attributesMeasured(pet),
+      attributes: ATTRIBUTE_KEYS.map((k) => record[k] ?? null),
+      tags: [...sanitizeTags(pet.tags)].sort(),
+      extras,
+    }),
+  );
+}
+
+/**
+ * Background catch-up for auto-share: publish every local pet whose
+ * shareable data changed since auto-share last checked it, so players never
+ * have to re-share by hand. A pet counts as changed when its fingerprint
+ * (attributes, tags, look, mutations, parents) differs from the one stored
+ * under `AUTO_SHARE_SYNCED`; the first sweep checks every pet once. Each pet
+ * is shared like a stable read shares it (`unreviewedShareOptions`), and the
+ * catalogue dedupes, so a pet that is already up to date costs reads only.
+ * Failed pets keep their old fingerprint and are tried on the next sweep.
+ * Runs in the same queue as read shares. Never rejects.
+ */
+export function sweepAutoShare(): Promise<BulkUploadSummary | null> {
+  return enqueue(runSweep);
+}
+
+async function runSweep(): Promise<BulkUploadSummary | null> {
+  if (!autoShareEnabled()) return null;
+  try {
+    const stored = get(settings)[AUTO_SHARE_SYNCED];
+    const synced: Record<string, string> =
+      stored && typeof stored === 'object' ? { ...(stored as Record<string, string>) } : {};
+    const due: Array<{ pet: Pet; extras: ShareExtras; fingerprint: string }> = [];
+    for (const pet of get(pets)) {
+      if (!pet.content_hash) continue;
+      const extras = await loadShareExtras(pet.content_hash).catch(() => ({}) as ShareExtras);
+      const fingerprint = await shareFingerprint(pet, extras);
+      if (synced[pet.content_hash] !== fingerprint) due.push({ pet, extras, fingerprint });
+    }
+    if (due.length === 0) return null;
+
+    const byId = new Map(due.map((d) => [d.pet.id, d]));
+    const summary = await uploadPets(
+      due.map((d) => ({ ...d.pet, notes: '' })),
+      {
+        interRequestDelayMs: 150,
+        maxQuotaRetries: 5,
+        upload: (p, db) => {
+          const entry = byId.get(p.id);
+          return uploadPet(p, db, { ...unreviewedShareOptions(p), extras: entry?.extras });
+        },
+      },
+    );
+    // A result with a content hash reached the catalogue (shared, already
+    // there, or held back by the options); a failure or a pet with no genome
+    // text has none and is tried again next time.
+    for (const item of summary.items) {
+      const entry = byId.get(item.petId);
+      if (entry && item.status !== 'failed' && item.contentHash) synced[entry.pet.content_hash] = entry.fingerprint;
+    }
+    const live = new Set(get(pets).map((p) => p.content_hash));
+    for (const hash of Object.keys(synced)) if (!live.has(hash)) delete synced[hash];
+    await settingsActions.update(AUTO_SHARE_SYNCED, synced);
+    return summary;
+  } catch (err) {
+    console.warn('auto-share sweep failed:', err);
     return null;
   }
 }

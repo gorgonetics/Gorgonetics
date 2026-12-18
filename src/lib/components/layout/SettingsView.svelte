@@ -317,7 +317,7 @@ async function installUpdate() {
           <label class="setting-row">
             <div class="setting-info">
               <span class="setting-name">Auto-share pets on import</span>
-              <span class="setting-desc">Automatically publish newly imported pets to the public community catalogue. Off by default — leave it off to keep imports private.</span>
+              <span class="setting-desc">Automatically publish pets to the public community catalogue when they are imported or their attributes are read, and catch up on changed pets at startup. Off by default — leave it off to keep your pets private.</span>
             </div>
             <button
               class="toggle"

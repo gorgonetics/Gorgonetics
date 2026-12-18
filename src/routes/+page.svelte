@@ -20,6 +20,9 @@ const showLogWatcher = import.meta.env.DEV && isTauri();
 
 onMount(async () => {
   await appState.loadPets();
+  // With auto-share on, publish pets changed since the last check, in the
+  // background. A no-op when auto-share is off.
+  void import('#lib/services/autoShare.js').then((m) => m.sweepAutoShare());
 });
 </script>
 
