@@ -335,3 +335,183 @@ export function summarizePublishedImpacts(
   }
   return lines.join('\n');
 }
+
+// ── Reading the file in the app ─────────────────────────────────────────────
+
+const GENE_ID = /^[0-9]{2}[A-Z][0-9]$/;
+const isSign = (v: unknown): v is 1 | -1 => v === 1 || v === -1;
+
+function validImpact(e: Partial<PublishedImpact>): boolean {
+  return (
+    typeof e.gene === 'string' &&
+    GENE_ID.test(e.gene) &&
+    (e.expression === 'dominant' || e.expression === 'recessive') &&
+    typeof e.attribute === 'string' &&
+    isSign(e.sign) &&
+    typeof e.breed === 'string' &&
+    Number.isInteger(e.magnitude)
+  );
+}
+
+function validSwing(e: Partial<PublishedSwing>): boolean {
+  return (
+    typeof e.gene === 'string' &&
+    GENE_ID.test(e.gene) &&
+    typeof e.attribute === 'string' &&
+    isSign(e.sign) &&
+    typeof e.breed === 'string' &&
+    Number.isInteger(e.gap)
+  );
+}
+
+function validBase(e: Partial<PublishedBase>): boolean {
+  return (
+    typeof e.attribute === 'string' &&
+    typeof e.breed === 'string' &&
+    Number.isInteger(e.value) &&
+    (e.folded === undefined || (Array.isArray(e.folded) && e.folded.every((g) => typeof g === 'string')))
+  );
+}
+
+/**
+ * Read a bundled file, or `null` if it is not one this build understands.
+ *
+ * All or nothing: a file with one malformed entry was not written by
+ * `pnpm impacts:publish`, so none of it is trusted. A newer schema is
+ * refused rather than half-read, because a field this build does not know
+ * may change what the others mean.
+ */
+export function parsePublishedImpacts(text: string, species: string): PublishedImpactsFile | null {
+  let data: Partial<PublishedImpactsFile>;
+  try {
+    data = JSON.parse(text) as Partial<PublishedImpactsFile>;
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object') return null;
+  if (data.schema !== PUBLISHED_IMPACTS_SCHEMA || data.species !== species) return null;
+  if (!Array.isArray(data.impacts) || !Array.isArray(data.swings) || !Array.isArray(data.bases)) return null;
+  if (!data.impacts.every(validImpact) || !data.swings.every(validSwing) || !data.bases.every(validBase)) return null;
+  return data as PublishedImpactsFile;
+}
+
+/** The published values that still apply to this install's gene table. */
+export interface ApplicablePublished {
+  /**
+   * Scoring points by `slotKey`, in the shape `buildAttributeMagnitudes`
+   * gives a study's findings: a swing as its whole gap on the positive side
+   * and `0` on the negative one.
+   */
+  points: ReadonlyMap<string, number>;
+  /**
+   * The published value per slot as the study itself states one: the
+   * magnitude for an effect, the gap (on the recessive key) for a swing.
+   * What a local finding is compared against.
+   */
+  values: ReadonlyMap<string, number>;
+  /**
+   * Slots with a published value, as `slotKey` to the attribute they move;
+   * a swing is its recessive slot. What coverage counts.
+   */
+  slots: ReadonlyMap<string, string>;
+  /**
+   * Entries whose gene declaration no longer matches the one they were
+   * measured against, as `slotKey`s. Not applied: the magnitude belongs to
+   * an effect this gene table no longer declares.
+   */
+  retired: string[];
+}
+
+/**
+ * Match a file against the current gene table.
+ *
+ * An entry applies only while its slot is still declared exactly as it was
+ * measured: same attribute, same sign, same breed, and a swing still a swing.
+ * Anything else retires that one entry. A player who re-points a gene in the
+ * Genes tab, or a later template fix, then gets the study's own answer for
+ * it instead of a number measured on a different question.
+ */
+export function applicablePublished(file: PublishedImpactsFile, slots: readonly EffectSlot[]): ApplicablePublished {
+  const slotByKey = new Map(slots.map((slot) => [slotKey(slot), slot]));
+  const points = new Map<string, number>();
+  const values = new Map<string, number>();
+  const covered = new Map<string, string>();
+  const retired: string[] = [];
+  const matches = (
+    slot: EffectSlot | undefined,
+    e: { attribute: string; sign: 1 | -1; breed: string },
+    swing: boolean,
+  ) =>
+    slot !== undefined &&
+    (slot.swing === true) === swing &&
+    slot.attribute === e.attribute &&
+    slot.sign === e.sign &&
+    slot.breed === e.breed;
+
+  for (const impact of file.impacts) {
+    const key = slotKey(impact);
+    if (!matches(slotByKey.get(key), impact, false)) {
+      retired.push(key);
+      continue;
+    }
+    points.set(key, impact.magnitude);
+    values.set(key, impact.magnitude);
+    covered.set(key, impact.attribute);
+  }
+  for (const swing of file.swings) {
+    const recessive = slotKey({ gene: swing.gene, expression: 'recessive' });
+    if (!matches(slotByKey.get(recessive), swing, true)) {
+      retired.push(recessive);
+      continue;
+    }
+    points.set(recessive, Math.max(swing.gap, 0));
+    points.set(slotKey({ gene: swing.gene, expression: 'dominant' }), Math.max(-swing.gap, 0));
+    values.set(recessive, swing.gap);
+    covered.set(recessive, swing.attribute);
+  }
+  return { points, values, slots: covered, retired };
+}
+
+/** A slot where the player's own study and the published value disagree. */
+export interface PublishedDispute {
+  gene: string;
+  expression: Expression;
+  attribute: string;
+  swing: boolean;
+  published: number;
+  local: number;
+  /** The local finding's support and dissent, for weighing it. */
+  support: number;
+  dissent: number;
+}
+
+/**
+ * Local findings that contradict a published value.
+ *
+ * The published value still wins in the scoring table: it rests on the whole
+ * catalogue, a local finding on one player's animals. A disagreement is
+ * still worth showing, because either side can be the wrong one.
+ */
+export function publishedDisputes(
+  studies: readonly AttributeStudy[],
+  applicable: ApplicablePublished,
+): PublishedDispute[] {
+  const out: PublishedDispute[] = [];
+  for (const study of studies) {
+    for (const finding of study.findings) {
+      const published = applicable.values.get(slotKey(finding));
+      if (published === undefined || published === finding.magnitude) continue;
+      out.push({
+        gene: finding.gene,
+        expression: finding.expression,
+        attribute: finding.attribute,
+        swing: finding.swing === true,
+        published,
+        local: finding.magnitude,
+        support: finding.support,
+        dissent: finding.dissent,
+      });
+    }
+  }
+  return out.sort(byKey((d) => `${d.gene}:${d.expression}`));
+}

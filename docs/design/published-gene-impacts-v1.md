@@ -1,6 +1,6 @@
 # Published Gene Impacts — v1 Design
 
-**Status:** Part 1 (producing the file) implemented; parts 2 and 3 proposed.
+**Status:** Parts 1 (producing the file) and 2 (using it) implemented; part 3 proposed.
 **Target:** The study's settled answers (how many points each gene effect is worth, and each breed's base) ship with the app and the genes zip as data. The app reads them at start and treats them as known, so a player's own study only works on what is still unknown.
 
 ---
@@ -54,7 +54,9 @@ One file per species. The file is public data for other tools as much as for the
 
 ## 4. Proposed next parts
 
-**Part 2, use the file.** Load `resources/assets/impacts/<species>.json` at start, validate the schema, match declarations. `attributeMagnitudesFor` takes published values first and local findings for the rest; the study fingerprint includes the file's hash. Mark published values in the Study tab and gene views; a setting turns them off.
+**Part 2, use the file (implemented).** `publishedImpactsService.ts` reads `resources/assets/impacts/<species>.json` once per session and refuses a file of another schema or with any malformed entry (`parsePublishedImpacts`). `applicablePublished` keeps only entries whose slot is still declared as measured, so a gene edit retires just that entry. `attributeMagnitudesFor` lays the published values over the player's own study (`withPublishedMagnitudes`): published first, the study for every slot the file does not cover, coverage counting either. The study fingerprint carries the file's hash and the setting, so the persisted table follows both; the in-memory stamp carries a revision the setting bumps. The study run itself is unchanged.
+
+Shown: a "published values" card in the Study tab, a ✓ or the published value beside each local finding, an "Unlike published" evidence panel listing local findings that disagree, and "published value" in the gene tooltips. Settings → Study → "Use published gene impacts" (on by default) turns them off. Bases are not used yet: nothing outside the study reads a base, so they wait for part 3.
 
 **Part 3, pin them in the solver.** `studyAll` takes pinned slots and bases: their contribution is subtracted before pairing, so they stop being unknowns, and with an exact base an animal is an equation on its own. Validation still predicts with pinned values, and a value the player's stabled animals keep contradicting is shown as disputed.
 

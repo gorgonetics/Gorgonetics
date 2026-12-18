@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AttributeStudy, BaselineReading, EffectSlot, StudyFinding } from '#lib/utils/attributeStudy.js';
 import {
+  applicablePublished,
   type BuildInput,
   buildPublishedImpacts,
   diffPublishedImpacts,
+  parsePublishedImpacts,
+  publishedDisputes,
   samePublishedContent,
   serializePublishedImpacts,
   summarizePublishedImpacts,
@@ -213,5 +216,62 @@ describe('diff and summary', () => {
   it('says so when nothing changed, and when there was no file before', () => {
     expect(summarizePublishedImpacts(before, before, run)).toContain('No value changed');
     expect(summarizePublishedImpacts(null, before, run)).toContain('First published file');
+  });
+});
+
+describe('reading the file in the app', () => {
+  const text = serializePublishedImpacts(buildPublishedImpacts(input()).file);
+
+  it('parses a file it wrote', () => {
+    expect(parsePublishedImpacts(text, 'horse')).toEqual(JSON.parse(text));
+  });
+
+  it('refuses another species, another schema, and any malformed entry', () => {
+    expect(parsePublishedImpacts(text, 'beewasp')).toBeNull();
+    expect(parsePublishedImpacts(text.replace('"schema": 1', '"schema": 2'), 'horse')).toBeNull();
+    expect(parsePublishedImpacts(text.replace('"magnitude":-2', '"magnitude":"-2"'), 'horse')).toBeNull();
+    expect(parsePublishedImpacts('not json', 'horse')).toBeNull();
+  });
+
+  it('applies entries whose declaration still matches, swings as gap and zero', () => {
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, slots);
+    expect([...applied.points]).toEqual([
+      ['01A1:dominant', -2],
+      ['01A1:recessive', 5],
+      ['01A4:recessive', 7],
+      ['01A4:dominant', 0],
+    ]);
+    expect(applied.values.get('01A4:recessive')).toBe(7);
+    expect([...applied.slots]).toEqual([
+      ['01A1:dominant', 'virility'],
+      ['01A1:recessive', 'temperament'],
+      ['01A4:recessive', 'enthusiasm'],
+    ]);
+    expect(applied.retired).toEqual([]);
+  });
+
+  it('retires an entry whose attribute, sign, breed or swing status changed', () => {
+    const changed: EffectSlot[] = [
+      { ...slots[0], attribute: 'toughness' },
+      { ...slots[1], sign: -1 },
+      slots[2],
+      { gene: '01A4', expression: 'recessive', attribute: 'enthusiasm', sign: 1, breed: '' },
+    ];
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, changed);
+    expect(applied.points.size).toBe(0);
+    expect(applied.retired).toEqual(['01A1:dominant', '01A1:recessive', '01A4:recessive']);
+  });
+
+  it('lists local findings that disagree with a published value', () => {
+    const applied = applicablePublished(buildPublishedImpacts(input()).file, slots);
+    const local = [
+      study('virility', [finding({ gene: '01A1', attribute: 'virility', magnitude: -3 })]),
+      study('enthusiasm', [
+        finding({ gene: '01A4', expression: 'recessive', attribute: 'enthusiasm', magnitude: 7, swing: true }),
+      ]),
+    ];
+    expect(publishedDisputes(local, applied)).toEqual([
+      expect.objectContaining({ gene: '01A1', expression: 'dominant', published: -2, local: -3, swing: false }),
+    ]);
   });
 });

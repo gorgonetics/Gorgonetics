@@ -7,6 +7,7 @@ import {
   magnitudeOf,
   swingSplits,
   withAssumedSplits,
+  withPublishedMagnitudes,
 } from '#lib/utils/attributePoints.js';
 import type { AttributeStudy, StudyFinding } from '#lib/utils/attributeStudy.js';
 
@@ -169,5 +170,38 @@ describe('swing splits', () => {
     expect(magnitudeOf(display, '01A4', 'recessive')).toBe(6);
     expect(magnitudeOf(display, '01A4', 'dominant')).toBeUndefined();
     expect(display.assumed?.size).toBe(0);
+  });
+});
+
+describe('withPublishedMagnitudes', () => {
+  const study = (attribute: string, findings: StudyFinding[], slots: number) =>
+    ({ attribute, slots, findings }) as unknown as AttributeStudy;
+
+  it('lays published values over the study and counts coverage from both', () => {
+    const studies = [
+      study('toughness', [finding({ gene: '01A1', magnitude: 4 }), finding({ gene: '01A2', magnitude: 1 })], 5),
+    ];
+    const published = {
+      points: new Map([
+        ['01A1:dominant', 3],
+        ['01A3:dominant', -2],
+      ]),
+      slots: new Map([
+        ['01A1:dominant', 'toughness'],
+        ['01A3:dominant', 'toughness'],
+      ]),
+    };
+    const merged = withPublishedMagnitudes(studies, published);
+    expect(magnitudeOf(merged, '01A1', 'dominant')).toBe(3);
+    expect(magnitudeOf(merged, '01A2', 'dominant')).toBe(1);
+    expect(magnitudeOf(merged, '01A3', 'dominant')).toBe(-2);
+    expect(coverageOf(merged, 'Toughness')).toEqual({ known: 3, total: 5 });
+  });
+
+  it('is the study table when nothing is published', () => {
+    const studies = [study('toughness', [finding({ gene: '01A1', magnitude: 4 })], 2)];
+    expect(withPublishedMagnitudes(studies, { points: new Map(), slots: new Map() })).toEqual(
+      buildAttributeMagnitudes(studies),
+    );
   });
 });

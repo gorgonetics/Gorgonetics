@@ -39,7 +39,7 @@ import { capitalize, escapeHtml } from '#lib/utils/string.js';
 export type SlotImpact =
   | { kind: 'none' }
   | { kind: 'unknown'; attribute: string; sign: '+' | '-' }
-  | { kind: 'known'; attribute: string; sign: '+' | '-'; points: number; assumed?: true };
+  | { kind: 'known'; attribute: string; sign: '+' | '-'; points: number; assumed?: true; published?: true };
 
 const NONE: SlotImpact = Object.freeze({ kind: 'none' });
 
@@ -60,8 +60,15 @@ export function slotImpact(
   const attribute = capitalize(rawAttribute);
   const points = magnitudeOf(magnitudes, geneId, expression);
   if (points !== undefined) {
-    const known: SlotImpact = { kind: 'known', attribute, sign: points < 0 ? '-' : '+', points };
-    return magnitudes.assumed?.has(slotKey({ gene: geneId, expression })) ? { ...known, assumed: true } : known;
+    const key = slotKey({ gene: geneId, expression });
+    return {
+      kind: 'known',
+      attribute,
+      sign: points < 0 ? '-' : '+',
+      points,
+      ...(magnitudes.assumed?.has(key) ? { assumed: true as const } : {}),
+      ...(magnitudes.published?.has(key) ? { published: true as const } : {}),
+    };
   }
   // An attribute with no sign is not a declaration anything can be read from.
   if (!declaredSign) return NONE;
@@ -249,10 +256,12 @@ function describeSlot(label: string, impact: SlotImpact): string | null {
   const colour = impact.sign === '+' ? 'var(--gene-positive)' : 'var(--gene-negative)';
   const attribute = escapeHtml(impact.attribute);
   if (impact.kind === 'known') {
-    const assumed = impact.assumed
-      ? ' <span style="color: var(--text-muted)">· assumed split of a measured gap</span>'
-      : '';
-    return `${label}: <span style="color: ${colour}">${attribute} ${formatPoints(impact.points)}</span>${assumed}`;
+    const notes = [
+      impact.assumed ? 'assumed split of a measured gap' : null,
+      impact.published ? 'published value' : null,
+    ].filter(Boolean);
+    const suffix = notes.length > 0 ? ` <span style="color: var(--text-muted)">· ${notes.join(' · ')}</span>` : '';
+    return `${label}: <span style="color: ${colour}">${attribute} ${formatPoints(impact.points)}</span>${suffix}`;
   }
   return `${label}: <span style="color: ${colour}">${attribute}${impact.sign}</span> <span style="color: var(--text-muted)">· size not measured</span>`;
 }

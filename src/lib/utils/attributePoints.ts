@@ -52,7 +52,7 @@
  * Pure functions over an already-computed study. No DB, no Svelte.
  */
 
-import type { AttributeStudy, Expression } from '#lib/utils/attributeStudy.js';
+import type { AttributeStudy, EffectSlot, Expression } from '#lib/utils/attributeStudy.js';
 import { slotKey } from '#lib/utils/attributeStudy.js';
 import { fromGeneId } from '#lib/utils/geneAnalysis.js';
 import { capitalize } from '#lib/utils/string.js';
@@ -83,6 +83,12 @@ export interface AttributeMagnitudes {
    * a display copy from `withAssumedSplits`; a scoring table never has it.
    */
   assumed?: ReadonlySet<string>;
+  /**
+   * Slots whose points come from the published values rather than the
+   * player's own study, a swing by both its keys. Display only, like
+   * `assumed`: the scoring table never carries it.
+   */
+  published?: ReadonlySet<string>;
 }
 
 /** No study has run, or it found nothing: every scorer falls back to counting. */
@@ -248,4 +254,64 @@ export function magnitudeOf(magnitudes: AttributeMagnitudes, gene: string, expre
 /** Coverage for one capitalised attribute; zeroes where nothing is known. */
 export function coverageOf(magnitudes: AttributeMagnitudes, attribute: string): AttributeCoverage {
   return magnitudes.coverage.get(attribute) ?? { known: 0, total: 0 };
+}
+
+/**
+ * Published values laid over a study's own table.
+ *
+ * Published values come first: they are solved from the whole community
+ * catalogue, a local study from one player's corpus, and a player who has
+ * not refreshed the catalogue may have no corpus at all. The study fills
+ * every slot the file does not cover. Coverage counts a slot known if
+ * either side knows it, against the same declared total.
+ *
+ * `published` is in the scoring shape (`ApplicablePublished`): a swing as
+ * its gap on the positive side and `0` on the negative, and `slots` naming
+ * each covered slot once with its attribute, a swing by its recessive key,
+ * as a finding does.
+ */
+export function withPublishedMagnitudes(
+  studies: readonly AttributeStudy[],
+  published: { points: ReadonlyMap<string, number>; slots: ReadonlyMap<string, string> },
+): AttributeMagnitudes {
+  const own = buildAttributeMagnitudes(studies);
+  if (published.points.size === 0) return own;
+  const points = new Map(own.points);
+  for (const [key, value] of published.points) points.set(key, value);
+  const coverage = new Map<string, AttributeCoverage>();
+  for (const study of studies) {
+    const known = new Set(study.findings.map((f) => slotKey(f)));
+    for (const [key, attribute] of published.slots) if (attribute === study.attribute) known.add(key);
+    const attribute = capitalize(study.attribute);
+    const existing = coverage.get(attribute);
+    coverage.set(attribute, {
+      known: (existing?.known ?? 0) + known.size,
+      total: (existing?.total ?? 0) + study.slots,
+    });
+  }
+  return { points, coverage };
+}
+
+/**
+ * The published values alone, for when the player's own study could not be
+ * run (a corpus that would not load, say). They do not depend on that solve,
+ * so a failed study must not cost the scorers the sizes the file already
+ * gives. Coverage is counted against the declared slots, each swing once.
+ */
+export function publishedMagnitudesOnly(
+  published: { points: ReadonlyMap<string, number>; slots: ReadonlyMap<string, string> },
+  declared: readonly EffectSlot[],
+): AttributeMagnitudes {
+  const coverage = new Map<string, AttributeCoverage>();
+  for (const slot of declared) {
+    const attribute = capitalize(slot.attribute);
+    const existing = coverage.get(attribute) ?? { known: 0, total: 0 };
+    coverage.set(attribute, { known: existing.known, total: existing.total + 1 });
+  }
+  for (const attribute of published.slots.values()) {
+    const key = capitalize(attribute);
+    const existing = coverage.get(key);
+    if (existing) coverage.set(key, { known: existing.known + 1, total: existing.total });
+  }
+  return { points: new Map(published.points), coverage };
 }

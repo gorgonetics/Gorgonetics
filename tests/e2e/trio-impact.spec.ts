@@ -13,6 +13,16 @@ async function setToughness(page: Page, name: string, value: number) {
   await expect(page.getByTestId('pet-editor')).toHaveCount(0);
 }
 
+/** Turn off the published gene impacts that ship with the app, through Settings. */
+async function usePublishedImpacts(page: Page, on: boolean) {
+  await page.locator('.settings-toggle').click();
+  const toggle = page.getByTestId('setting-published-impacts');
+  if ((await toggle.getAttribute('aria-checked')) !== String(on)) await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', String(on));
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-testid="settings-view"]')).not.toBeVisible();
+}
+
 async function openTrio(page: Page) {
   await gotoDestination(page, 'Breed');
   await page.locator('[data-testid="breed-species"] [data-species="horse"]').click();
@@ -43,15 +53,30 @@ test.describe('Trio impact lens', () => {
     // Both demo horses are Standardbred; record Toughness on each.
     await setToughness(page, 'Sample Horse', 60);
     await setToughness(page, 'Roach', 70);
+    await usePublishedImpacts(page, false);
     await openTrio(page);
     await page.getByTestId('trio-impact-pick-Standardbred').click();
 
     const row = page.locator('[data-testid="trio-impact-table"] tr[data-attribute="Toughness"]');
     await expect(row.locator('td').nth(1)).toHaveText('60');
     await expect(row.locator('td').nth(2)).toHaveText('70');
-    // The demo data has no measured effects, so no gene can move the foal
-    // past either parent: comparable, with a 0% chance either way.
+    // Without the published values the demo data measures no effect, so no
+    // gene can move the foal past either parent: 0% either way.
     await expect(row.locator('td.beats')).toHaveText('0%');
     await expect(row.locator('td.below')).toHaveText('0%');
+  });
+
+  test('uses the published gene impacts by default', async ({ page }) => {
+    await setToughness(page, 'Sample Horse', 60);
+    await setToughness(page, 'Roach', 70);
+    await openTrio(page);
+    await page.getByTestId('trio-impact-pick-Standardbred').click();
+
+    // The published sizes let genes move the foal, so the chance of beating
+    // a parent is no longer pinned at 0%. The exact figure follows the
+    // shipped file, which changes between releases.
+    const row = page.locator('[data-testid="trio-impact-table"] tr[data-attribute="Toughness"]');
+    await expect(row.locator('td').nth(1)).toHaveText('60');
+    await expect(row.locator('td.beats')).not.toHaveText('0%');
   });
 });
