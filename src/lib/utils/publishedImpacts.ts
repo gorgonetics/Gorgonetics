@@ -72,7 +72,10 @@ export interface PublishedBase {
   value: number;
   /**
    * Swing genes whose dominant effect sits inside this base, as the study
-   * folds them (see `buildEffectSlots`). Omitted when none.
+   * folds them (see `buildEffectSlots`). A breed-locked swing gene is listed
+   * only on its own breed's bases. A gene listed here may have no entry in
+   * `swings`: its gap is then unknown, and so is the attribute of an animal
+   * expressing it recessively. Omitted when none.
    */
   folded?: string[];
 }
@@ -158,9 +161,17 @@ export function buildPublishedImpacts(input: BuildInput): { file: PublishedImpac
     publishedSlots += published;
 
     if (pooledSame && !pooledSame.has(study.attribute)) continue;
-    const folded = [...(study.baselines.folded ?? [])].sort();
+    // A breed-locked swing gene sits inside its own breed's base only.
+    const foldedFor = (breed: string) =>
+      (study.baselines.folded ?? [])
+        .filter((gene) => {
+          const owner = slotByKey.get(slotKey({ gene, expression: 'recessive' }))?.breed ?? '';
+          return owner === '' || owner === breed;
+        })
+        .sort();
     for (const reading of study.baselines.readings) {
       if (reading.min === null || reading.min !== reading.max || reading.dissent !== 0) continue;
+      const folded = foldedFor(reading.breed);
       bases.push({
         attribute: study.attribute,
         breed: reading.breed,
@@ -221,39 +232,61 @@ export interface PublishedChange {
   key: string;
   before: number | null;
   after: number | null;
+  /**
+   * For an entry in both files, what else changed besides the value: its
+   * declaration (`attribute`, `sign`, `breed`) or its `folded` list, as
+   * `field: before → after`. Omitted when only the value changed.
+   */
+  detail?: string;
 }
 
-/** Every value that is new, changed or gone between two files, in file order. */
+/**
+ * Every entry that is new, changed or gone between two files, in file order.
+ * An entry counts as changed when its value moved or when anything else it
+ * records did, so this agrees with `samePublishedContent`.
+ */
 export function diffPublishedImpacts(
   before: PublishedImpactsFile | null,
   after: PublishedImpactsFile,
 ): PublishedChange[] {
   const changes: PublishedChange[] = [];
-  const compare = <T>(kind: PublishedChange['kind'], key: (item: T) => string, value: (item: T) => number) => {
+  const show = (v: unknown) => (Array.isArray(v) ? `[${v.join(', ')}]` : v === undefined ? '—' : String(v));
+  const describe = (old: object, next: object, valueField: string): string | undefined => {
+    const a = old as Record<string, unknown>;
+    const b = next as Record<string, unknown>;
+    const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((f) => f !== valueField);
+    const moved = fields.filter((f) => JSON.stringify(a[f]) !== JSON.stringify(b[f]));
+    return moved.length > 0 ? moved.map((f) => `${f}: ${show(a[f])} → ${show(b[f])}`).join('; ') : undefined;
+  };
+  const compare = <T extends object>(kind: PublishedChange['kind'], key: (item: T) => string, valueField: keyof T) => {
+    const value = (item: T) => item[valueField] as unknown as number;
     return (old: readonly T[], next: readonly T[]) => {
-      const was = new Map(old.map((item) => [key(item), value(item)]));
-      const now = new Map(next.map((item) => [key(item), value(item)]));
-      for (const [k, v] of now) {
+      const was = new Map(old.map((item) => [key(item), item]));
+      const now = new Map(next.map((item) => [key(item), item]));
+      for (const [k, item] of now) {
         const prev = was.get(k);
-        if (prev !== v) changes.push({ kind, key: k, before: prev ?? null, after: v });
+        if (!prev) {
+          changes.push({ kind, key: k, before: null, after: value(item) });
+          continue;
+        }
+        const detail = describe(prev, item, valueField as string);
+        if (value(prev) !== value(item) || detail) {
+          changes.push({ kind, key: k, before: value(prev), after: value(item), ...(detail ? { detail } : {}) });
+        }
       }
-      for (const [k, v] of was) if (!now.has(k)) changes.push({ kind, key: k, before: v, after: null });
+      for (const [k, item] of was) if (!now.has(k)) changes.push({ kind, key: k, before: value(item), after: null });
     };
   };
   compare<PublishedImpact>(
     'impact',
     (i) => `${i.gene} ${i.expression}`,
-    (i) => i.magnitude,
+    'magnitude',
   )(before?.impacts ?? [], after.impacts);
-  compare<PublishedSwing>(
-    'swing',
-    (s) => s.gene,
-    (s) => s.gap,
-  )(before?.swings ?? [], after.swings);
+  compare<PublishedSwing>('swing', (s) => s.gene, 'gap')(before?.swings ?? [], after.swings);
   compare<PublishedBase>(
     'base',
     (b) => `${b.breed || '(any)'} ${b.attribute}`,
-    (b) => b.value,
+    'value',
   )(before?.bases ?? [], after.bases);
   return changes;
 }
@@ -290,8 +323,10 @@ export function summarizePublishedImpacts(
       '',
       '**Changed or dropped values need a look before merging:** a published value was meant to be settled.',
     );
-    lines.push('', '| Kind | Entry | Before | After |', '| --- | --- | --- | --- |');
-    for (const c of [...changed, ...dropped]) lines.push(`| ${c.kind} | ${c.key} | ${c.before} | ${c.after ?? '—'} |`);
+    lines.push('', '| Kind | Entry | Before | After | Also changed |', '| --- | --- | --- | --- | --- |');
+    for (const c of [...changed, ...dropped]) {
+      lines.push(`| ${c.kind} | ${c.key} | ${c.before} | ${c.after ?? '—'} | ${c.detail ?? ''} |`);
+    }
   }
   if (before && added.length > 0) {
     lines.push('', `<details><summary>${added.length} new values</summary>`, '');
