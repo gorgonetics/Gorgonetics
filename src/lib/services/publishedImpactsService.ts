@@ -13,10 +13,11 @@
  * every scorer back on their own study alone.
  */
 
+import { type Readable, writable } from 'svelte/store';
 import { loadBundledResource } from '#lib/services/fileService.js';
 import { getGeneEffectsCached } from '#lib/services/geneService.js';
 import { getSetting } from '#lib/services/settingsService.js';
-import { buildEffectSlots } from '#lib/utils/attributeStudy.js';
+import { buildEffectSlots, type EffectSlot } from '#lib/utils/attributeStudy.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import {
   type ApplicablePublished,
@@ -77,6 +78,7 @@ export async function publishedImpactsEnabled(): Promise<boolean> {
 }
 
 let revision = 0;
+const revisionStore = writable(0);
 
 /**
  * Bumped when the setting is switched, so every cache keyed on the study's
@@ -86,13 +88,23 @@ export function publishedImpactsRevision(): number {
   return revision;
 }
 
+/**
+ * The same revision as a store, for views that stay mounted under the
+ * Settings overlay: reading it in a `$derived` or `$effect` reloads them once
+ * the switch has been written, so they never re-read the old setting.
+ */
+export const publishedImpactsChanges: Readable<number> = { subscribe: revisionStore.subscribe };
+
 /** Record that the setting changed. `studyService.publishedImpactsToggled` is the caller. */
 export function bumpPublishedImpactsRevision(): void {
   revision++;
+  revisionStore.set(revision);
 }
 
 export interface PublishedForSpecies extends BundledImpacts {
   applicable: ApplicablePublished;
+  /** The gene table's slots the file was matched against. */
+  slots: EffectSlot[];
 }
 
 /**
@@ -106,11 +118,12 @@ export async function publishedImpactsFor(species: string): Promise<PublishedFor
   if (!found) return null;
   const effects = await getGeneEffectsCached(species);
   const slots = buildEffectSlots(effects?.effects ?? {});
-  return { ...found, applicable: applicablePublished(found.file, slots) };
+  return { ...found, applicable: applicablePublished(found.file, slots), slots };
 }
 
 /** Forget the bundled files. Tests only: the app's bundle cannot change under it. */
 export function resetBundledImpactsForTests(): void {
   bundled.clear();
   revision = 0;
+  revisionStore.set(0);
 }

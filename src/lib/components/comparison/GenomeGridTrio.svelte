@@ -9,6 +9,7 @@ import StatusPane from '#lib/components/shared/StatusPane.svelte';
 import { getAttributeConfig, normalizeSpecies } from '#lib/services/configService.js';
 import { getGeneEffectsCached } from '#lib/services/geneService.js';
 import { computeOffspringTrio } from '#lib/services/offspringTrioService.js';
+import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { isBreedScoped, loadGeneImpact, studyInputsKey } from '#lib/services/studyService.js';
 import { pets as petList } from '#lib/stores/pets.js';
 import {
@@ -137,6 +138,8 @@ const parentBreeds = $derived(
 const impactKey = $derived.by(() => {
   if (lens !== 'impact') return null;
   void $petList;
+  // The published-values switch is a study input the pet list does not carry.
+  void $publishedImpactsChanges;
   return studyInputsKey(father.species);
 });
 const impactResource = keyedResource(() => impactKey, loadGeneImpact);
@@ -770,7 +773,11 @@ function handleCellLeave() {
                     {#if impactResource.loading}
                         <span class="legend-item">Loading study…</span>
                     {:else if impactResource.error || impactData?.studyFailed}
-                        <span class="legend-item legend-warn">The study failed — declared effects only</span>
+                        <span class="legend-item legend-warn"
+                            >The study failed — {impactData?.magnitudes.published?.size
+                                ? 'published sizes only'
+                                : 'declared effects only'}</span
+                        >
                     {/if}
                 </span>
             {:else if grid && summary && grid.rows.length > 0}

@@ -16,6 +16,7 @@ import { loadRarityLookup, type RarityLookup, type RarityPopulation } from '#lib
 import { getGeneEffectsCached } from '#lib/services/geneService.js';
 import { explainQuality } from '#lib/services/geneticQualityService.js';
 import { loadPetGridFromDb } from '#lib/services/petService.js';
+import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { loadGeneImpact, STUDYABLE_SPECIES, studyInputsKey } from '#lib/services/studyService.js';
 import { mutations } from '#lib/stores/appearance.js';
 import { corpusRevision } from '#lib/stores/corpus.js';
@@ -404,6 +405,8 @@ $effect(() => {
 const impactKey = $derived.by(() => {
   if (currentView !== 'impact' || !currentPet) return null;
   void $petList;
+  // The published-values switch is a study input the pet list does not carry.
+  void $publishedImpactsChanges;
   return studyInputsKey(currentPet.species);
 });
 const impact = keyedResource(() => impactKey, loadGeneImpact);
@@ -413,7 +416,9 @@ const impactError = $derived(
   impact.error
     ? 'Could not load gene impact'
     : impactData?.studyFailed
-      ? 'The study failed — showing declared effects only'
+      ? impactData.magnitudes.published?.size
+        ? 'The study failed — showing published sizes only'
+        : 'The study failed — showing declared effects only'
       : null,
 );
 
