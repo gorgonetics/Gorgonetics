@@ -245,7 +245,6 @@ function inNamingOrder<T extends { attribute: string }>(list: readonly T[], targ
 }
 const studies = $derived(run ? inNamingOrder(run.studies, species) : []);
 const current = $derived(studies.find((s) => s.attribute === attribute) ?? studies[0]);
-const splits = $derived(run ? swingSplits(run.studies) : new Map());
 
 /**
  * The published values shipped with the app, next to this run: how many are
@@ -278,7 +277,12 @@ $effect(() => {
   };
 });
 
-const coverage = $derived(run && run.totals.slots > 0 ? Math.round((run.totals.found / run.totals.slots) * 100) : 0);
+// After `published`: the pinned values are peers for a chromosome's split.
+const splits = $derived(run ? swingSplits(run.studies, published?.pinned) : new Map());
+
+/** Known effects: found by this study, or pinned from the published values. */
+const known = $derived(run ? run.totals.found + run.totals.pinned : 0);
+const coverage = $derived(run && run.totals.slots > 0 ? Math.round((known / run.totals.slots) * 100) : 0);
 const accuracy = $derived(
   run && run.validation.tested > 0 ? (100 * run.validation.exact) / run.validation.tested : null,
 );
@@ -364,6 +368,22 @@ $effect(() => {
   if (!target || target === ranFor) return;
   ranFor = target;
   void solve(target);
+});
+
+/**
+ * The published values are pinned into the solve, so switching them is a new
+ * study: re-solve once the switch is written. The first read only records
+ * where the revision stands.
+ */
+let seenPublished: number | null = null;
+$effect(() => {
+  const revision = $publishedImpactsChanges;
+  if (seenPublished === null || seenPublished === revision) {
+    seenPublished = revision;
+    return;
+  }
+  seenPublished = revision;
+  if (ranFor) void solve(ranFor);
 });
 
 async function refresh(): Promise<void> {
@@ -465,17 +485,20 @@ async function solve(target: string): Promise<void> {
 		<header class="summary">
 			<div class="stat">
 				<span class="stat-value">{coverage}%</span>
-				<!-- Next to the published values this is the player's own study,
-				     and must not read as everything the app knows. -->
-				<span class="stat-label">{published ? 'found by your study' : 'of effects known'}</span>
-				<span class="stat-detail">{run.totals.found} of {run.totals.slots}</span>
+				<span class="stat-label">of effects known</span>
+				<!-- Split when values were pinned, so the published share never
+				     reads as the player's own study. -->
+				<span class="stat-detail"
+					>{known} of {run.totals.slots}{#if run.totals.pinned > 0}: {run.totals.pinned} published, {run.totals.found}
+						found by your study{/if}</span
+				>
 			</div>
 			{#if published}
 				<div class="stat" data-testid="study-published">
 					<span class="stat-value">{published.values.size}</span>
 					<span class="stat-label">published values</span>
-					<!-- Shipped with the app and used for breeding ahead of this
-					     study's own findings; see Settings to turn them off. -->
+					<!-- Shipped with the app and taken as known by this study, which
+					     only solves what they leave open; see Settings to turn them off. -->
 					<span class="stat-detail"
 						>from the community catalogue, {published.generatedAt.slice(0, 10)}{#if published.retired > 0}; {published.retired}
 							set aside by gene edits{/if}</span
@@ -592,7 +615,7 @@ async function solve(target: string): Promise<void> {
 								}}
 							>
 								{study.attribute}
-								<span class="attr-count">{study.findings.length}/{study.slots}</span>
+								<span class="attr-count">{study.findings.length + study.pinned}/{study.slots}</span>
 							</button>
 						{/each}
 						<button
@@ -622,8 +645,8 @@ async function solve(target: string): Promise<void> {
 							findings={current.findings}
 							{names}
 							slots={current.slots}
+							pinned={current.pinned}
 							{splits}
-							published={published?.values}
 						/>
 					{/if}
 				</div>
@@ -814,19 +837,25 @@ async function solve(target: string): Promise<void> {
 					<div class="panel published-panel" data-testid="study-published-disputes">
 						<h3>Unlike the published values</h3>
 						<p>
-							Your animals give a different size for these effects than the values published with the
-							app. Breeding uses the published value, which comes from the whole community catalogue. A
-							gap here usually means one of your records is off, but it can also mean the published value
-							is wrong; if your animals behind it are stabled and re-read correctly, report the gene.
+							Your animals read a different value for these than the one published with the app: an
+							effect through pairs whose other genes are all known, a breed's base through animals whose
+							genes are all known. The study takes the published value as known, so those animals are
+							listed under Suspect readings. Usually one of their records is off, but the published value
+							can be the wrong one: if the animals are stabled and re-read correctly, report it.
 						</p>
 						<ul>
-							{#each published.disputes as d (`${d.gene}:${d.expression}`)}
+							{#each published.disputes as d (`${d.attribute}:${d.gene}:${d.expression}:${d.breed ?? ''}`)}
 								<li>
-									<span class="doubt-gene">{d.gene}</span>
+									<span class="doubt-gene">{d.base ? d.breed : d.gene}</span>
 									<span class="doubt-claim">
-										{d.swing ? 'swing' : d.expression} {d.attribute}: yours {d.local > 0 ? '+' : ''}{d.local}, published
-										{d.published > 0 ? '+' : ''}{d.published}
-										<span class="muted">({d.support} agreeing{d.dissent > 0 ? `, ${d.dissent} not` : ''})</span>
+										{d.base ? 'base' : d.swing ? 'swing' : d.expression} {d.attribute}: yours {d.observed > 0 && !d.base
+											? '+'
+											: ''}{d.observed}, published
+										{d.pinned > 0 && !d.base ? '+' : ''}{d.pinned}
+										<span class="muted"
+											>({d.support}
+											{d.base ? 'animals' : 'pairs'} agreeing{d.dissent > 0 ? `, ${d.dissent} not` : ''})</span
+										>
 									</span>
 								</li>
 							{/each}

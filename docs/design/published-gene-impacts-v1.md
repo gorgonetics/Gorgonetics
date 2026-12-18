@@ -1,6 +1,6 @@
 # Published Gene Impacts — v1 Design
 
-**Status:** Parts 1 (producing the file) and 2 (using it) implemented; part 3 proposed.
+**Status:** Implemented: part 1 (producing the file), part 2 (using it) and part 3 (pinning it in the solver), except single-animal equations (§4).
 **Target:** The study's settled answers (how many points each gene effect is worth, and each breed's base) ship with the app and the genes zip as data. The app reads them at start and treats them as known, so a player's own study only works on what is still unknown.
 
 ---
@@ -56,9 +56,17 @@ One file per species. The file is public data for other tools as much as for the
 
 **Part 2, use the file (implemented).** `publishedImpactsService.ts` reads `resources/assets/impacts/<species>.json` once per session and refuses a file of another schema or with any malformed entry (`parsePublishedImpacts`). `applicablePublished` keeps only entries whose slot is still declared as measured, so a gene edit retires just that entry. `attributeMagnitudesFor` lays the published values over the player's own study (`withPublishedMagnitudes`): published first, the study for every slot the file does not cover, coverage counting either. The study fingerprint carries the file's hash and the setting, so the persisted table follows both; the in-memory stamp carries a revision the setting bumps. The study run itself is unchanged.
 
-Shown: a "published values" card in the Study tab, a ✓ or the published value beside each local finding, an "Unlike published" evidence panel listing local findings that disagree, and "published value" in the gene tooltips. Settings → Study → "Use published gene impacts" (on by default) turns them off. Bases are not used yet: nothing outside the study reads a base, so they wait for part 3.
+Shown: a "published values" card in the Study tab and "published value" in the gene tooltips. Settings → Study → "Use published gene impacts" (on by default) turns them off.
 
-**Part 3, pin them in the solver.** `studyAll` takes pinned slots and bases: their contribution is subtracted before pairing, so they stop being unknowns, and with an exact base an animal is an equation on its own. Validation still predicts with pinned values, and a value the player's stabled animals keep contradicting is shown as disputed.
+**Part 3, pin them in the solver (implemented).** `StudyOptions.pinned` carries the applicable values (`slotKey` to magnitude, a swing's gap on its recessive key) and the exact bases. `studyAttribute` puts them in `solved` before the first pass, so substitution, the joint solve and the cross rounds all treat them as known, and they never reach `findings` (`AttributeStudy.pinned` counts them). Where a pool and the reference pool both have a published base, with the same swing genes folded in, their difference pins that pool's base-gap slot.
+
+A pinned value is taken as true, as a confirmed declaration is. Once the solve is done, every within-breed equation whose other terms are all known reads a value for each pinned effect in it, and every animal whose slots are all known reads its group's base. Readings against the pinned value blame their animals (`contradictions`); where they outweigh the readings for it, the effect or base is listed in `pinnedDisputes` for the Study tab's "Unlike published" panel, ties included. A pinned effect still gets the doubts `commit` files: a majority against its declared sign, and dissent too spread out for one animal. `validate` predicts with pinned values like any known one. A gene edit that retires a published entry also drops the published bases of the attributes it touches, old and new. `SOLVER_VERSION` is 8. The publish run switches the setting off, so it re-derives everything from the catalogue instead of taking last release's file as given.
+
+On the live catalogue (2026-12-18, 1,109 horses, with `excluded.json`): 821 slots pinned, no disputes, no contradictions, 153,458 of 153,458 held-out predictions exact.
+
+Pairs the pinned values already explain are skipped. An animal is *settled* for an attribute when every slot it carries is pinned, its group's base is published (with the same folded swing genes), and their sum is its reading. A pair of two settled animals writes an equation with nothing unknown that the pinned values satisfy, so the first pass does not build it; a pair with one unsettled animal still is, so a new or misread animal meets every settled one. No list of checked animals is shipped: the app recognizes them by their readings. On the live horse corpus this took the solve from about 470 ms to about 150 ms; validation then counts only the pairs that test something.
+
+Not done: an exact base would also make a single animal an equation on its own (value minus base = its effects), which would help a player with one animal per breed. The solver's votes, witnesses and blame are all built around pairs, so that is left for a separate change.
 
 ## 5. Open points
 

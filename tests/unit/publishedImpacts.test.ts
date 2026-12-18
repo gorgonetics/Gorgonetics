@@ -6,7 +6,6 @@ import {
   buildPublishedImpacts,
   diffPublishedImpacts,
   parsePublishedImpacts,
-  publishedDisputes,
   samePublishedContent,
   serializePublishedImpacts,
   summarizePublishedImpacts,
@@ -260,18 +259,5 @@ describe('reading the file in the app', () => {
     const applied = applicablePublished(buildPublishedImpacts(input()).file, changed);
     expect(applied.points.size).toBe(0);
     expect(applied.retired).toEqual(['01A1:dominant', '01A1:recessive', '01A4:recessive']);
-  });
-
-  it('lists local findings that disagree with a published value', () => {
-    const applied = applicablePublished(buildPublishedImpacts(input()).file, slots);
-    const local = [
-      study('virility', [finding({ gene: '01A1', attribute: 'virility', magnitude: -3 })]),
-      study('enthusiasm', [
-        finding({ gene: '01A4', expression: 'recessive', attribute: 'enthusiasm', magnitude: 7, swing: true }),
-      ]),
-    ];
-    expect(publishedDisputes(local, applied)).toEqual([
-      expect.objectContaining({ gene: '01A1', expression: 'dominant', published: -2, local: -3, swing: false }),
-    ]);
   });
 });

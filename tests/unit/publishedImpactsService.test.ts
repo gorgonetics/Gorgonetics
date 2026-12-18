@@ -27,6 +27,7 @@ import {
   attributeMagnitudesFor,
   clearAttributeMagnitudesCache,
   loadGeneImpact,
+  pinnedFromPublished,
   publishedImpactsSummary,
   publishedImpactsToggled,
   studyInputsKey,
@@ -110,10 +111,27 @@ describe('published impacts in the scoring table', () => {
 
     const summary = await publishedImpactsSummary('horse', await studyRunFor('horse'));
     expect(summary?.disputes).toEqual([
-      expect.objectContaining({ gene: '01A1', expression: 'dominant', published: 3, local: 5 }),
+      expect.objectContaining({ gene: '01A1', expression: 'dominant', pinned: 3, observed: 5 }),
     ]);
     expect(summary?.values.size).toBe(2);
     expect(summary?.generatedAt).toBe('2026-12-17T23:34:55Z');
+  });
+
+  it('is taken as known by the study, which solves what it leaves open', async () => {
+    // Both − None = 01A1 + 01A2 = 1. Alone that is two unknowns; with 01A1
+    // published at 3, 01A2 is −2.
+    await upload(name(41, 80, 'Both'), 'DDRR');
+    await upload(name(40, 80, 'None'), 'RRRR');
+    const run = await studyRunFor('horse');
+    const temperament = run.studies.find((s) => s.attribute === 'temperament');
+    expect(temperament?.pinned).toBe(1);
+    expect(temperament?.findings).toEqual([
+      expect.objectContaining({ gene: '01A2', expression: 'dominant', magnitude: -2 }),
+    ]);
+    const magnitudes = await attributeMagnitudesFor('horse');
+    expect(magnitudeOf(magnitudes, '01A1', 'dominant')).toBe(3);
+    expect(magnitudeOf(magnitudes, '01A2', 'dominant')).toBe(-2);
+    expect(coverageOf(magnitudes, 'Temperament').known).toBe(2);
   });
 
   it('is left out when the player switches it off, and back when switched on', async () => {
@@ -153,6 +171,33 @@ describe('published impacts in the scoring table', () => {
     expect((await loadGeneImpact('horse')).studyFailed).toBe(true);
     failing.mockRestore();
     error.mockRestore();
+  });
+
+  it('counts pinned slots in the run totals, apart from what the study found', async () => {
+    await upload(name(45, 80, 'With'), 'DRRR');
+    await upload(name(40, 80, 'Without'), 'RRRR');
+    const run = await studyRunFor('horse');
+    expect(run.totals.pinned).toBe(2);
+    expect(run.totals.pinned).toBe(run.studies.reduce((sum, study) => sum + study.pinned, 0));
+    expect(run.totals.found).toBe(run.studies.reduce((sum, study) => sum + study.findings.length, 0));
+  });
+
+  it('drops the published bases of every attribute a retired entry touches', async () => {
+    bundledText.value = file({
+      bases: [
+        { attribute: 'temperament', breed: 'Kurbone', value: 40 },
+        { attribute: 'toughness', breed: 'Kurbone', value: 50 },
+        { attribute: 'virility', breed: 'Kurbone', value: 60 },
+      ],
+    });
+    resetBundledImpactsForTests();
+    const keys = async () => [...((await pinnedFromPublished('horse'))?.bases?.keys() ?? [])].sort();
+    expect(await keys()).toEqual(['temperament\u0000Kurbone', 'toughness\u0000Kurbone', 'virility\u0000Kurbone']);
+
+    // 01A1 moves from temperament to toughness: both lose their bases.
+    await geneService.upsertGene('horse', '01', '01A1', { effectDominant: 'Toughness+', breed: '' });
+    geneService.clearGeneEffectsCache('horse');
+    expect(await keys()).toEqual(['virility\u0000Kurbone']);
   });
 
   it('retires an entry whose gene declaration has changed', async () => {
