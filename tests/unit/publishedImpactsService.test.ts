@@ -11,11 +11,13 @@ vi.mock('#lib/services/fileService.js', async (original) => ({
 }));
 vi.mock('#lib/services/shareService.js', () => ({ listPets: vi.fn(), listGenomes: vi.fn() }));
 
+import { get } from 'svelte/store';
 import { closeDatabase, initDatabase } from '#lib/services/database.js';
 import * as geneService from '#lib/services/geneService.js';
 import { runMigrations } from '#lib/services/migrationService.js';
 import * as petService from '#lib/services/petService.js';
 import {
+  publishedImpactsChanges,
   publishedImpactsFor,
   resetBundledImpactsForTests,
   USE_PUBLISHED_IMPACTS_KEY,
@@ -130,6 +132,27 @@ describe('published impacts in the scoring table', () => {
     await setSetting(USE_PUBLISHED_IMPACTS_KEY, true);
     publishedImpactsToggled();
     expect(magnitudeOf(await attributeMagnitudesFor('horse'), '01A1', 'dominant')).toBe(3);
+  });
+
+  it('tells mounted views when the switch moves, after it is written', async () => {
+    const before = get(publishedImpactsChanges);
+    await setSetting(USE_PUBLISHED_IMPACTS_KEY, false);
+    publishedImpactsToggled();
+    expect(get(publishedImpactsChanges)).toBe(before + 1);
+    expect(await publishedImpactsFor('horse')).toBeNull();
+  });
+
+  it("keeps the published values when the player's own study fails", async () => {
+    const failing = vi.spyOn(petService, 'getAllPets').mockRejectedValue(new Error('database is locked'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    clearAttributeMagnitudesCache();
+    const magnitudes = await attributeMagnitudesFor('horse');
+    expect(magnitudeOf(magnitudes, '01A1', 'dominant')).toBe(3);
+    expect(magnitudeOf(magnitudes, '01A3', 'recessive')).toBe(-2);
+    expect(coverageOf(magnitudes, 'Temperament')).toEqual({ known: 1, total: 3 });
+    expect((await loadGeneImpact('horse')).studyFailed).toBe(true);
+    failing.mockRestore();
+    error.mockRestore();
   });
 
   it('retires an entry whose gene declaration has changed', async () => {

@@ -19,6 +19,7 @@ import { magnitudesForBreed, rankBreedingPairs } from '#lib/services/breedingSer
 import { getAllAttributeNames, getSupportedSpecies, normalizeSpecies } from '#lib/services/configService.js';
 import { capabilitySummary } from '#lib/services/geneticQualityService.js';
 import { localPetsRevision } from '#lib/services/petService.js';
+import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { attributeMagnitudesFor, peekAttributeMagnitudes } from '#lib/services/studyService.js';
 import { breedingView, clearBench, toggleBench } from '#lib/stores/breeding.svelte.js';
 // `loading` aliased: this component has its own ranking `loading` flag.
@@ -221,7 +222,9 @@ $effect(() => {
   // counter does not subscribe to it — the `$pets` emission that follows the
   // edit is what re-runs this effect; the revision only stops it returning
   // early once it does.
-  const key = `${candidateKey}|${breed}|${breedLockWeight ?? 'auto'}|${localPetsRevision()}`;
+  // The published-values switch changes the sizes without touching the
+  // roster, so its revision is read as a store: switching it re-ranks.
+  const key = `${candidateKey}|${breed}|${breedLockWeight ?? 'auto'}|${localPetsRevision()}|${$publishedImpactsChanges}`;
 
   // Only close an open Trio on a genuine species change. An unrelated store
   // refresh (or an offspring-breed change) must not yank the projection shut.

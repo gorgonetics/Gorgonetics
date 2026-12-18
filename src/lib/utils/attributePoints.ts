@@ -52,7 +52,7 @@
  * Pure functions over an already-computed study. No DB, no Svelte.
  */
 
-import type { AttributeStudy, Expression } from '#lib/utils/attributeStudy.js';
+import type { AttributeStudy, EffectSlot, Expression } from '#lib/utils/attributeStudy.js';
 import { slotKey } from '#lib/utils/attributeStudy.js';
 import { fromGeneId } from '#lib/utils/geneAnalysis.js';
 import { capitalize } from '#lib/utils/string.js';
@@ -290,4 +290,28 @@ export function withPublishedMagnitudes(
     });
   }
   return { points, coverage };
+}
+
+/**
+ * The published values alone, for when the player's own study could not be
+ * run (a corpus that would not load, say). They do not depend on that solve,
+ * so a failed study must not cost the scorers the sizes the file already
+ * gives. Coverage is counted against the declared slots, each swing once.
+ */
+export function publishedMagnitudesOnly(
+  published: { points: ReadonlyMap<string, number>; slots: ReadonlyMap<string, string> },
+  declared: readonly EffectSlot[],
+): AttributeMagnitudes {
+  const coverage = new Map<string, AttributeCoverage>();
+  for (const slot of declared) {
+    const attribute = capitalize(slot.attribute);
+    const existing = coverage.get(attribute) ?? { known: 0, total: 0 };
+    coverage.set(attribute, { known: existing.known, total: existing.total + 1 });
+  }
+  for (const attribute of published.slots.values()) {
+    const key = capitalize(attribute);
+    const existing = coverage.get(key);
+    if (existing) coverage.set(key, { known: existing.known + 1, total: existing.total });
+  }
+  return { points: new Map(published.points), coverage };
 }

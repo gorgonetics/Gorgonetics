@@ -71,6 +71,7 @@ import {
   type AttributeMagnitudes,
   buildAttributeMagnitudes,
   EMPTY_MAGNITUDES,
+  publishedMagnitudesOnly,
   withAssumedSplits,
   withPublishedMagnitudes,
 } from '#lib/utils/attributePoints.js';
@@ -1285,10 +1286,30 @@ export async function attributeMagnitudesFor(species: string): Promise<Attribute
         console.warn('study_magnitudes: could not read', error);
         return undefined;
       });
-      if (stored) return stored;
+      if (stored) return { table: stored, partial: false };
     }
     // Through the run cache, so the Study tab reuses a solve Breed paid for.
-    const [run, published] = await Promise.all([studyRunFor(normalized), publishedImpactsFor(normalized)]);
+    // The published values do not depend on the solve, so a failed solve
+    // still leaves their sizes in force: it is caught on its own and only
+    // rethrown when there is nothing published to fall back on.
+    const [outcome, published] = await Promise.all([
+      studyRunFor(normalized).then(
+        (run) => ({ run }),
+        (error: unknown) => ({ error }),
+      ),
+      publishedImpactsFor(normalized).catch((error: unknown) => {
+        console.warn('published impacts: could not read', error);
+        return null;
+      }),
+    ]);
+    if ('error' in outcome) {
+      if (!published || published.applicable.points.size === 0) throw outcome.error;
+      console.error('attributeMagnitudesFor: study failed, using the published values alone', outcome.error);
+      // Not persisted, and not kept as settled: a table built without the
+      // study must not be served as its answer, so the next read retries.
+      return { table: publishedMagnitudesOnly(published.applicable, published.slots), partial: true };
+    }
+    const { run } = outcome;
     // Published values first, the player's own study for the rest.
     const built = published
       ? withPublishedMagnitudes(run.studies, published.applicable)
@@ -1309,12 +1330,18 @@ export async function attributeMagnitudesFor(species: string): Promise<Attribute
         console.warn('study_magnitudes: could not persist', error),
       );
     }
-    return built;
+    return { table: built, partial: false };
   })()
-    .then((built) => {
-      entry.settled = built;
+    .then(({ table, partial }) => {
+      if (partial) {
+        // As a failure below, but the published sizes stay in force.
+        if (magnitudeCache.get(normalized) === entry) magnitudeCache.delete(normalized);
+        failedStudies.add(normalized);
+        return table;
+      }
+      entry.settled = table;
       failedStudies.delete(normalized);
-      return built;
+      return table;
     })
     .catch((error: unknown) => {
       // A failed study must not poison the session: drop the entry so the
@@ -1365,7 +1392,10 @@ export interface GeneImpactData {
   parsed: Record<string, ParsedGeneRecord>;
   /** A display table: swings show their assumed split (`withAssumedSplits`). Not for scoring. */
   magnitudes: AttributeMagnitudes;
-  /** The study failed, so `magnitudes` is the empty fallback, not a result. */
+  /**
+   * The study failed, so `magnitudes` is a fallback, not a result: empty, or
+   * the published values alone when they are in force (`magnitudes.published`).
+   */
   studyFailed: boolean;
 }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
 import { getAllAttributeNames } from '#lib/services/configService.js';
-import { USE_PUBLISHED_IMPACTS_KEY } from '#lib/services/publishedImpactsService.js';
+import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import {
   confirmGeneDeclaration,
   isCommunitySubject,
@@ -251,11 +251,13 @@ const splits = $derived(run ? swingSplits(run.studies) : new Map());
  * The published values shipped with the app, next to this run: how many are
  * in force and where the player's own findings disagree with them. Read
  * again when the run changes or the setting is switched; the run itself
- * does not depend on them.
+ * does not depend on them. Keyed on the revision bumped after the switch is
+ * written, not on the settings store, which moves before the write lands and
+ * would let this read the old value back from the database.
  */
 let published = $state<PublishedImpactsSummary | null>(null);
 $effect(() => {
-  const enabled = $settings[USE_PUBLISHED_IMPACTS_KEY];
+  const enabled = $publishedImpactsChanges;
   const forRun = run;
   const target = species;
   if (!forRun || !target) {

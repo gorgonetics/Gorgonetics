@@ -20,6 +20,7 @@ import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import { normalizeSpecies } from '#lib/services/configService.js';
 import { loadRarityLookup, type RarityLookup, type RarityPopulation } from '#lib/services/frequencyService.js';
 import { getGeneEffectsCached } from '#lib/services/geneService.js';
+import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { loadGeneImpact, STUDYABLE_SPECIES, studyInputsKey } from '#lib/services/studyService.js';
 import { corpusRevision } from '#lib/stores/corpus.js';
 import { pets as petList } from '#lib/stores/pets.js';
@@ -97,6 +98,8 @@ let lookupSeq = 0;
 const impactKey = $derived.by(() => {
   if (!speciesKey || lens !== 'impact') return null;
   void $petList;
+  // The published-values switch is a study input the pet list does not carry.
+  void $publishedImpactsChanges;
   return studyInputsKey(speciesKey);
 });
 const impactResource = keyedResource(() => impactKey, loadGeneImpact);
@@ -106,7 +109,9 @@ const impactError = $derived(
   impactResource.error
     ? 'Could not load gene impact'
     : impact?.studyFailed
-      ? 'The study failed — showing declared effects only'
+      ? impact.magnitudes.published?.size
+        ? 'The study failed — showing published sizes only'
+        : 'The study failed — showing declared effects only'
       : null,
 );
 
