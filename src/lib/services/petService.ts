@@ -587,6 +587,8 @@ export interface UploadPetOptions {
   name?: string;
   /** Fallback when the structured-name parser doesn't extract a gender. */
   gender?: string;
+  /** Fallback when the structured name gives no breed (the stable panel's Breed line). */
+  breed?: string;
   /** Free-text note saved on the pet row. */
   notes?: string;
   /** Origin path stored in the imported_files ledger so the auto-scanner can attribute imports later. */
@@ -651,7 +653,7 @@ async function captureWildPet(
   contentHash: string,
   genome: Genome,
   entries: Array<[string, string]>,
-  options: Pick<UploadPetOptions, 'sourcePath' | 'name' | 'gender'>,
+  options: Pick<UploadPetOptions, 'sourcePath' | 'name' | 'gender' | 'breed'>,
 ): Promise<UploadPetResult | null> {
   const db = getDb();
   const encoded = await encodeLoci(entries);
@@ -666,8 +668,9 @@ async function captureWildPet(
   const petName = genome.name.trim() || options.name?.trim() || 'Unknown Pet';
   const parsed = parseStructuredPetName(petName, genome.genome_type);
   const attrValues = parsed?.attributes ?? getDefaultValues(genome.genome_type);
-  // A name that does not parse keeps the breed the selectors gave the wild row.
-  const petBreed = parsed?.breed ?? match.breed ?? '';
+  // A name that does not give one keeps the breed the selectors gave the
+  // wild row, else the one the caller read off the stable panel.
+  const petBreed = parsed?.breed || match.breed || options.breed || '';
   const params: Record<string, unknown> = {
     id: Number(match.id),
     name: petName,
@@ -809,6 +812,7 @@ export async function uploadPet(content: string, options: UploadPetOptions = {})
       sourcePath,
       name: options.name,
       gender: options.gender,
+      breed: options.breed,
     });
     if (captured) return captured;
   }
@@ -820,7 +824,7 @@ export async function uploadPet(content: string, options: UploadPetOptions = {})
   const defaults = getDefaultValues(genome.genome_type);
 
   const petGender = parsed?.gender ?? gender;
-  const petBreed = parsed?.breed ?? (wild ? await selectorBreed(entries, genome.genome_type) : '');
+  const petBreed = parsed?.breed || (wild ? await selectorBreed(entries, genome.genome_type) : (options.breed ?? ''));
   const attrValues = parsed?.attributes ?? defaults;
 
   const positiveGenes = await countPositiveGenes(entries, genome.genome_type, petBreed);

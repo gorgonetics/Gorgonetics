@@ -152,6 +152,7 @@ async function addFromScreen(entry: Entry): Promise<void> {
     entry.addName ?? '',
     entry.addCharacter ?? '',
     entry.read?.gender ?? null,
+    entry.read?.fields.breed ?? null,
   );
   entries = entries.map((e) => (e.id === entry.id ? { ...e, added } : e));
   if (added.ok) await refreshMutations();
@@ -355,6 +356,9 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                   {/if}
                   {#if read.portrait}
                     <li class:ok={read.portrait.ok} class:bad={!read.portrait.ok}>{read.portrait.text}</li>
+                  {/if}
+                  {#if read.breedFilled}
+                    <li class="ok">Breed set to {read.breedFilled} from the game</li>
                   {/if}
                   {#if read.attributes.kind === 'filled'}
                     <li class="ok">

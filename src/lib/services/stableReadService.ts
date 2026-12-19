@@ -28,8 +28,10 @@ import {
 import { sha256Hex } from '#lib/utils/hash.js';
 import type { OcrStep } from '#lib/utils/ocrScore.js';
 import { PANEL_ATTRIBUTES } from '#lib/utils/panelAttributes.js';
+import { BREEDS_BY_SPECIES } from '#lib/utils/species.js';
 import {
   allowedSlips,
+  breedFromPanel,
   fixBreedPrefix,
   type Identification,
   identifyPet,
@@ -46,6 +48,7 @@ import {
   type StablePanelFields,
 } from '#lib/utils/stablePanel.js';
 import { type OnScreenResult, pairOnScreen, readGameLogs } from './appearanceService.js';
+import { normalizeSpecies } from './configService.js';
 import { getDb } from './database.js';
 import { addCapturedImage } from './imageService.js';
 import { findPetGenomeTextByHash, uploadPet } from './petService.js';
@@ -69,6 +72,8 @@ export interface StableRead {
   look: OnScreenResult | null;
   portrait: { ok: boolean; text: string } | null;
   attributes: AttributeOutcome;
+  /** The breed this read set from the panel's Breed line, for a pet that had none. */
+  breedFilled: string | null;
   father: Pet | null;
   mother: Pet | null;
   /** The Genetics window, when it was on screen. */
@@ -96,6 +101,12 @@ function panelProblems(pet: Pet, fields: StablePanelFields): string[] {
   if (missing.length === 0) return [];
   if (missing.length === expected.length) return ['no attributes visible on the stable panel'];
   return [`attributes not visible: ${missing.join(', ')}`];
+}
+
+/** The app's breed for the panel's Breed line, for a pet of `species`. */
+export function panelBreed(text: string | null | undefined, species: string): string | null {
+  const breeds = BREEDS_BY_SPECIES[normalizeSpecies(species)];
+  return breeds ? breedFromPanel(text, breeds) : null;
 }
 
 /** A complete grid read off screen, ready to add as a pet. */
@@ -387,6 +398,7 @@ export async function importFromScreen(
   name: string,
   character: string,
   gender: 'Male' | 'Female' | null = null,
+  breedText: string | null = null,
 ): Promise<{ ok: boolean; text: string }> {
   const entity = name.trim();
   if (!entity) return { ok: false, text: 'Give the animal its in-game name first.' };
@@ -398,11 +410,14 @@ export async function importFromScreen(
     species: genome.species,
     rows: genome.rows,
   });
-  // The gender the panel showed, for a name that gives none (else Male by default).
+  // The gender and breed the panel showed, for a name that gives none (else
+  // Male by default, and no breed).
+  const breed = panelBreed(breedText, genome.species);
   const result = await uploadPet(content, {
     name: entity,
     sourcePath: 'Read from the Genetics window',
     ...(gender ? { gender } : {}),
+    ...(breed ? { breed } : {}),
   });
   if (result.status !== 'success') return { ok: false, text: result.message };
   await storeMutations(await sha256Hex(content), genome.mutated);
@@ -466,6 +481,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     look: null,
     portrait: null,
     attributes: { kind: 'none' },
+    breedFilled: null,
     father: fields.father ? matchPetName({ text: fields.father, steps: fields.steps?.father }, owned) : null,
     mother: fields.mother ? matchPetName({ text: fields.mother, steps: fields.steps?.mother }, owned) : null,
     genetics: null,
@@ -554,9 +570,14 @@ async function applyToPet(base: StableRead, pet: Pet, options: { portrait: boole
   read.panelProblems = panelProblems(pet, fields);
   // Fill only from a complete set: filling marks the pet as measured, which
   // would hide the missing ones. A partial set is still compared.
+  const update: Record<string, unknown> = {};
+  // The breed, for a pet whose name did not give one: the panel's Breed line
+  // is the game's own word for it. A breed already set is left alone (one
+  // that disagrees with the panel keeps the read from matching this pet).
+  const breed = pet.breed ? null : panelBreed(fields.breed, pet.species);
+  if (breed) update.breed = breed;
   if (!pet.attributes_measured && Object.keys(fields.attributes).length > 0 && read.panelProblems.length === 0) {
-    const values = Object.fromEntries(Object.entries(fields.attributes).map(([k, a]) => [k, a.value]));
-    await appState.updatePet(pet.id, { attributes: values });
+    update.attributes = Object.fromEntries(Object.entries(fields.attributes).map(([k, a]) => [k, a.value]));
     const capped = Object.entries(fields.attributes)
       .filter(([, a]) => a.capped)
       .map(([k]) => k);
@@ -564,6 +585,8 @@ async function applyToPet(base: StableRead, pet: Pet, options: { portrait: boole
   } else if (pet.attributes_measured) {
     read.attributes = compareAttributes(pet, fields.attributes);
   }
+  if (Object.keys(update).length > 0) await appState.updatePet(pet.id, update);
+  read.breedFilled = breed;
 
   await storePanel(pet.content_hash, fields);
   return read;

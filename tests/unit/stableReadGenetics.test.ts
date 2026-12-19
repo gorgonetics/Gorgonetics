@@ -106,6 +106,39 @@ describe('Read stable: Genetics window', () => {
     expect(pet?.genome_text).toContain('Character=Tester\n');
   });
 
+  it('takes the breed from the panel when the name gives none, on add and on a later read', async () => {
+    invoke.mockResolvedValueOnce(genetics(48, []));
+    const result = await readStable([], { portrait: false });
+    const g = result.ok ? result.read.genetics : null;
+    if (g?.kind !== 'unmatched' || !g.importable) throw new Error('expected an importable read');
+    tauri = false;
+    expect((await importFromScreen(g.importable, 'Roach', 'Tester', null, 'Paint (Pt)')).ok).toBe(true);
+    expect((await importFromScreen(g.importable, 'Bran', 'Tester')).ok).toBe(true);
+    await appState.loadPets();
+    expect(get(pets).find((p) => p.name === 'Roach')?.breed).toBe('Paint');
+    const bran = get(pets).find((p) => p.name === 'Bran');
+    expect(bran?.breed).toBe('');
+
+    tauri = true;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: 'Bran', x: 120, y: 10, w: 60, h: 15 },
+        { text: 'Breed:', x: 10, y: 40, w: 50, h: 15 },
+        { text: 'Kurbone (Kb)', x: 120, y: 40, w: 90, h: 15 },
+      ],
+      portrait: null,
+      genetics: null,
+    });
+    const reread = await readStable(get(pets), { portrait: false });
+    if (!reread.ok) throw new Error(reread.reason);
+    expect(reread.read.pet?.id).toBe(bran?.id);
+    expect(reread.read.breedFilled).toBe('Kurbone');
+    tauri = false;
+    await appState.loadPets();
+    expect(get(pets).find((p) => p.name === 'Bran')?.breed).toBe('Kurbone');
+  });
+
   it('needs the owning character to add from the screen', async () => {
     invoke.mockResolvedValueOnce(genetics(48, []));
     const result = await readStable([], { portrait: false });
