@@ -82,4 +82,33 @@ test.describe('Capture tab', () => {
     await first.locator('.cv-pin').click();
     await expect(page.locator('[data-testid="capture-pins"]')).toContainText(label.split(' · ')[0]);
   });
+
+  test("projects the wild horse's attributes once its breed is known", async ({ page }) => {
+    await page.goto('/');
+    await waitForAppReady(page);
+    const id = await page.evaluate(
+      async ([wild]) => {
+        const { appState } = await import(/* @vite-ignore */ '/src/lib/stores/pets.ts' as string);
+        const result = await appState.uploadPet(wild);
+        await appState.loadPets();
+        return result.pet_id as number;
+      },
+      [withEntity('Wild Horse')],
+    );
+    await page.locator('[data-testid="tab-capture"]').click();
+    const projection = page.locator('[data-testid="capture-projection"]');
+    await expect(projection).toContainText('Set its breed');
+
+    await page.evaluate(async (petId) => {
+      const { appState } = await import(/* @vite-ignore */ '/src/lib/stores/pets.ts' as string);
+      await appState.updatePet(petId, { breed: 'Kurbone' });
+      await appState.loadPets();
+    }, id);
+    const rows = projection.locator('[data-testid="capture-projection-table"] tbody tr');
+    await expect(rows).toHaveCount(7);
+    // The bundled published values give Kurbone bases, so some attribute projects to a number.
+    await expect(
+      projection.locator('[data-testid="capture-projected"]').filter({ hasText: /\d/ }).first(),
+    ).toBeVisible();
+  });
 });
