@@ -27,7 +27,9 @@ import { getDb } from '#lib/services/database.js';
 import { pets } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
 import type { Pet } from '#lib/types/index.js';
+import { appearanceSpecies } from '#lib/utils/appearanceCapture.js';
 import { sha256Hex } from '#lib/utils/hash.js';
+import { PANEL_ATTRIBUTES } from '#lib/utils/panelAttributes.js';
 import { ATTRIBUTE_KEYS } from '#lib/utils/sharedPet.js';
 import type { ShareExtras } from '#lib/utils/shareExtras.js';
 import { parseStructuredPetName } from './nameParser.js';
@@ -155,15 +157,18 @@ async function panelAttributes(hash: string): Promise<PanelAttributes> {
 /**
  * True when the pet's attributes came from the game, so a quiet share may
  * publish them: its name parses structurally, or the stable panel showed
- * attributes and every one agrees with the stored value ("100+" agrees with
- * 100 or more). `attributes_measured` is not enough on its own: one value
- * typed in by hand sets it while the rest are still the default 50.
+ * every attribute of its species and each agrees with the stored value
+ * ("100+" agrees with 100 or more). A panel read where some attributes were
+ * not visible does not count. `attributes_measured` is not enough on its
+ * own: one value typed in by hand sets it while the rest are still 50.
  */
 async function attributesFromGame(pet: Pet): Promise<boolean> {
   if (parseStructuredPetName(pet.name, pet.species) !== null) return true;
-  const panel = await panelAttributes(pet.content_hash).catch((): PanelAttributes => ({}));
-  const keys = Object.keys(panel);
+  const species = appearanceSpecies(pet.species);
+  const keys = species ? (PANEL_ATTRIBUTES[species] ?? []) : [];
   if (keys.length === 0) return false;
+  const panel = await panelAttributes(pet.content_hash).catch((): PanelAttributes => ({}));
+  if (!keys.every((k) => k in panel)) return false;
   const stored = pet as unknown as Record<string, number | null | undefined>;
   return keys.every((k) => {
     const app = stored[k] ?? null;

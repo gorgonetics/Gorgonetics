@@ -27,6 +27,7 @@ import {
 } from '#lib/utils/genomeFromScreen.js';
 import { sha256Hex } from '#lib/utils/hash.js';
 import type { OcrStep } from '#lib/utils/ocrScore.js';
+import { PANEL_ATTRIBUTES } from '#lib/utils/panelAttributes.js';
 import {
   allowedSlips,
   fixBreedPrefix,
@@ -87,12 +88,6 @@ export interface StableRead {
   /** The Genetics window shows the same animal as the panel. */
   sameAnimal: boolean;
 }
-
-/** The attributes the stable panel lists per species (horse "Fertility" is virility). */
-const PANEL_ATTRIBUTES: Record<string, readonly string[]> = {
-  horse: ['temperament', 'toughness', 'ruggedness', 'enthusiasm', 'friendliness', 'intelligence', 'virility'],
-  beewasp: ['ferocity', 'toughness', 'ruggedness', 'enthusiasm', 'friendliness', 'intelligence', 'virility'],
-};
 
 function panelProblems(pet: Pet, fields: StablePanelFields): string[] {
   const species = appearanceSpecies(pet.species);

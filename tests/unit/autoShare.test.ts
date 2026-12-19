@@ -245,6 +245,20 @@ describe('autoShareReadPet', () => {
     expect(await uploadOptions(2)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
   });
 
+  it("only corrects a pet whose panel read missed one of its species' attributes", async () => {
+    h.pets.set([{ ...UNSTRUCTURED_2, ...ALL_70, content_hash: 'hash-2', tags: [] }]);
+    const { virility: _missed, ...partial } = PANEL_70;
+    h.panels['hash-2'] = partial;
+    expect(await uploadOptions(2)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
+  });
+
+  it('ignores the attribute a species does not have (no ferocity on a horse panel)', async () => {
+    h.pets.set([{ ...UNSTRUCTURED_2, ...ALL_70, content_hash: 'hash-2', tags: [] }]);
+    const { ferocity: _none, ...horsePanel } = PANEL_70;
+    h.panels['hash-2'] = horsePanel;
+    expect(await uploadOptions(2)).toEqual({});
+  });
+
   it('accepts a capped "100+" panel value for a stored 100 or more', async () => {
     h.pets.set([{ ...UNSTRUCTURED_2, ...ALL_70, intelligence: 104, content_hash: 'hash-2', tags: [] }]);
     h.panels['hash-2'] = { ...PANEL_70, intelligence: { value: 100, capped: true } };
