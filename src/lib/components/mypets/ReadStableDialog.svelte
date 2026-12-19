@@ -84,10 +84,10 @@ async function readNow(): Promise<void> {
 async function afterRead(read: StableRead | null): Promise<void> {
   await refreshObserved();
   await refreshMutations();
-  // With auto-share on, publish what was just read (look, mutations,
-  // parents) for this pet as a correction, but only if it is shared
-  // already: a read never makes a pet public. In the background; it never
-  // fails the read.
+  // With auto-share on, publish this pet with what was just read (look,
+  // mutations, parents). A pet with real attributes may be shared for the
+  // first time; others only get a correction (see autoShareReadPet). In the
+  // background; it never fails the read.
   if (read?.pet) {
     const petId = read.pet.id;
     void import('#lib/services/autoShare.js')
