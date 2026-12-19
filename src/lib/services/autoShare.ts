@@ -32,7 +32,14 @@ import { ATTRIBUTE_KEYS } from '#lib/utils/sharedPet.js';
 import type { ShareExtras } from '#lib/utils/shareExtras.js';
 import { parseStructuredPetName } from './nameParser.js';
 import { loadShareExtras } from './shareExtrasService.js';
-import { type BulkUploadSummary, sanitizeTags, type UploadPetOptions, uploadPet, uploadPets } from './shareService.js';
+import {
+  type BulkUploadSummary,
+  COMMUNITY_TAG,
+  sanitizeTags,
+  type UploadPetOptions,
+  uploadPet,
+  uploadPets,
+} from './shareService.js';
 
 /** Settings key for the opt-in toggle. */
 export const AUTO_SHARE_ON_IMPORT = 'community.autoShareOnImport';
@@ -96,42 +103,97 @@ export function summarizeAutoShare(summary: BulkUploadSummary | null): string | 
 export const AUTO_SHARE_SYNCED = 'community.autoShareSynced';
 
 /**
- * Shares started by stable reads and sweeps, run one after another, so two
- * runs can't both see the old entry and append the same correction twice.
+ * Quiet shares (stable reads and sweep pets) run one after another, so two
+ * writes for one pet can't both see the old entry and append the same
+ * correction twice. The sweep queues one task per pet, so a read share
+ * waits for one pet at most, not for the whole sweep.
  */
-let readShareTail: Promise<unknown> = Promise.resolve();
+let shareTail: Promise<unknown> = Promise.resolve();
 
 function enqueue<T>(task: () => Promise<T>): Promise<T> {
-  const run = readShareTail.then(task);
-  readShareTail = run.catch(() => undefined);
+  const run = shareTail.then(task);
+  shareTail = run.catch(() => undefined);
   return run;
 }
 
-/** True when the pet's attributes are readings, not all-50 defaults. */
-function attributesMeasured(pet: Pet): boolean {
-  return pet.attributes_measured === true || parseStructuredPetName(pet.name, pet.species) !== null;
+/** Hashes the import ledger marks as from the community catalogue; only `hash` when given. */
+async function communityLedger(hash?: string): Promise<Set<string>> {
+  const rows = await getDb().select<{ content_hash: string }[]>(
+    hash === undefined
+      ? "SELECT content_hash FROM imported_files WHERE source_path LIKE 'community:%'"
+      : "SELECT content_hash FROM imported_files WHERE source_path LIKE 'community:%' AND content_hash = $hash",
+    hash === undefined ? undefined : { hash },
+  );
+  return new Set(rows.map((r) => r.content_hash));
 }
 
 /**
- * Upload options for a share nobody reviewed: a pet with measured attributes
- * is shared in full, first share included; any other pet only gets a
- * correction to an entry already in the catalogue, keeping its attributes.
+ * True when the pet is another player's catalogue entry brought in from the
+ * Community tab. The import ledger alone is not enough: a backup restore
+ * and old backfills rewrite its source path, so the community tag counts
+ * too. `stabled` does not: players unstable their own pets as well.
  */
-function unreviewedShareOptions(pet: Pet): UploadPetOptions {
-  return attributesMeasured(pet) ? {} : { onlyIfShared: true, keepPublishedMetadata: true };
+function fromCommunity(pet: Pet, ledger: Set<string>): boolean {
+  return ledger.has(pet.content_hash) || (pet.tags ?? []).includes(COMMUNITY_TAG);
+}
+
+type PanelAttributes = Record<string, { value: number; capped?: boolean }>;
+
+/** The attributes the last stable-panel read saw for this genome, if any. */
+async function panelAttributes(hash: string): Promise<PanelAttributes> {
+  const rows = await getDb().select<{ attributes: string }[]>(
+    'SELECT attributes FROM stable_panel_reads WHERE content_hash = $hash',
+    { hash },
+  );
+  try {
+    return rows[0] ? JSON.parse(rows[0].attributes) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * True when the pet's attributes came from the game, so a quiet share may
+ * publish them: its name parses structurally, or the stable panel showed
+ * attributes and every one agrees with the stored value ("100+" agrees with
+ * 100 or more). `attributes_measured` is not enough on its own: one value
+ * typed in by hand sets it while the rest are still the default 50.
+ */
+async function attributesFromGame(pet: Pet): Promise<boolean> {
+  if (parseStructuredPetName(pet.name, pet.species) !== null) return true;
+  const panel = await panelAttributes(pet.content_hash).catch((): PanelAttributes => ({}));
+  const keys = Object.keys(panel);
+  if (keys.length === 0) return false;
+  const stored = pet as unknown as Record<string, number | null | undefined>;
+  return keys.every((k) => {
+    const app = stored[k] ?? null;
+    const g = panel[k];
+    return app !== null && (g.capped ? app >= g.value : app === g.value);
+  });
+}
+
+const CORRECTION_ONLY: UploadPetOptions = { onlyIfShared: true, keepPublishedMetadata: true };
+
+/**
+ * Upload options for a share nobody reviewed: a pet whose attributes came
+ * from the game is shared in full, first share included; any other pet only
+ * gets a correction to an entry already in the catalogue, keeping its
+ * attributes and tags.
+ */
+function quietShareOptions(fromGame: boolean): UploadPetOptions {
+  return fromGame ? {} : CORRECTION_ONLY;
 }
 
 /**
  * After a stable read, publish this pet with what was read (look, mutations,
- * parents), if auto-share is on. A pet whose attributes are readings (from a
- * structured name, the stable panel, or typed in by hand) is published like
- * an import would be, first share included: a read is often how a pet with
- * a plain name gets its attributes, and import auto-share held it back until
- * then. Any other pet is only corrected when it is in the catalogue already,
- * keeping the catalogue's attributes and tags, so unreviewed defaults are
- * never published; only the extras change. Reads queue behind each other,
- * so two quick reads of one pet can't both see the old entry and append the
- * same correction twice. Never rejects.
+ * parents), if auto-share is on. A pet whose attributes came from the game
+ * (`attributesFromGame`) is published like an import would be, first share
+ * included: a read is often how a pet with a plain name gets its
+ * attributes, and import auto-share held it back until then. Any other pet,
+ * and any pet from the Community tab, is only corrected when it is in the
+ * catalogue already, keeping the catalogue's attributes and tags, so
+ * unreviewed values are never published; only the extras change. Never
+ * rejects.
  */
 export function autoShareReadPet(petId: number): Promise<BulkUploadSummary | null> {
   return enqueue(() => shareReadPet(petId));
@@ -141,8 +203,9 @@ async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
   if (!autoShareEnabled()) return null;
   const pet = get(pets).find((p) => p.id === petId);
   if (!pet) return null;
-  const options = unreviewedShareOptions(pet);
   try {
+    const community = fromCommunity(pet, await communityLedger(pet.content_hash));
+    const options = community ? CORRECTION_ONLY : quietShareOptions(await attributesFromGame(pet));
     return await uploadPets([{ ...pet, notes: '' }], {
       maxQuotaRetries: 5,
       upload: (p, db) => uploadPet(p, db, options),
@@ -154,11 +217,11 @@ async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
 }
 
 /** Fingerprint of everything auto-share would publish for this pet. */
-async function shareFingerprint(pet: Pet, extras: ShareExtras): Promise<string> {
+function shareFingerprint(pet: Pet, fromGame: boolean, extras: ShareExtras): Promise<string> {
   const record = pet as unknown as Record<string, unknown>;
   return sha256Hex(
     JSON.stringify({
-      measured: attributesMeasured(pet),
+      fromGame,
       attributes: ATTRIBUTE_KEYS.map((k) => record[k] ?? null),
       tags: [...sanitizeTags(pet.tags)].sort(),
       extras,
@@ -166,79 +229,117 @@ async function shareFingerprint(pet: Pet, extras: ShareExtras): Promise<string> 
   );
 }
 
+function readSynced(): Record<string, string> {
+  const stored = get(settings)[AUTO_SHARE_SYNCED];
+  return stored && typeof stored === 'object' ? { ...(stored as Record<string, string>) } : {};
+}
+
+let sweeping: Promise<BulkUploadSummary | null> | null = null;
+
 /**
  * Background catch-up for auto-share: publish every local pet whose
  * shareable data changed since auto-share last checked it, so players never
  * have to re-share by hand. A pet counts as changed when its fingerprint
  * (attributes, tags, look, mutations, parents) differs from the one stored
  * under `AUTO_SHARE_SYNCED`; the first sweep checks every pet once. Each pet
- * is shared like a stable read shares it (`unreviewedShareOptions`), and the
- * catalogue dedupes, so a pet that is already up to date costs reads only.
- * Failed pets keep their old fingerprint and are tried on the next sweep.
- * Wild, demo, read-only and community-imported pets are never swept.
- * Runs in the same queue as read shares. Never rejects.
+ * is shared as a stable read shares it, from the store as it is when its
+ * turn comes, and the catalogue dedupes, so a pet that is up to date costs
+ * reads only. Failed pets keep their old fingerprint and are tried on the
+ * next sweep. Wild pets and pets from the Community tab are never swept.
+ * Turning auto-share off stops the sweep before its next pet. One sweep
+ * runs at a time. Never rejects.
  */
 export function sweepAutoShare(): Promise<BulkUploadSummary | null> {
-  return enqueue(runSweep);
+  sweeping ??= runSweep().finally(() => {
+    sweeping = null;
+  });
+  return sweeping;
 }
 
 /**
- * Hashes of pets imported from the community catalogue. They are another
- * player's entries: re-sharing them would append a correction to it.
+ * Sweep once the pet list has loaded. Startup loads can race, so the first
+ * resolved `loadPets()` may leave the store empty for a moment; this waits
+ * for the first non-empty list instead. A player with no pets is not swept.
  */
-async function communityHashes(): Promise<Set<string>> {
-  const rows = await getDb().select<{ content_hash: string }[]>(
-    "SELECT content_hash FROM imported_files WHERE source_path LIKE 'community:%'",
-  );
-  return new Set(rows.map((r) => r.content_hash));
+export function sweepAutoShareWhenPetsLoad(): void {
+  let started = false;
+  let unsubscribe: (() => void) | undefined;
+  unsubscribe = pets.subscribe((list) => {
+    if (started || list.length === 0) return;
+    started = true;
+    queueMicrotask(() => unsubscribe?.());
+    void sweepAutoShare();
+  });
+  if (started) unsubscribe();
 }
 
-/** Wild, demo and read-only pets are never the player's to share. */
-function sweepable(pet: Pet): boolean {
-  return !pet.wild && !pet.is_demo && !pet.readonly;
+type SweepItem = BulkUploadSummary['items'][number];
+
+/** Share one pet for the sweep, as it is in the store now. Null when skipped. */
+async function sweepPet(petId: number, synced: Record<string, string>): Promise<SweepItem | null> {
+  if (!autoShareEnabled()) return null;
+  const pet = get(pets).find((p) => p.id === petId);
+  if (!pet?.content_hash || pet.wild) return null;
+  if (fromCommunity(pet, await communityLedger(pet.content_hash))) return null;
+  const extras = await loadShareExtras(pet.content_hash).catch(() => ({}) as ShareExtras);
+  const fromGame = await attributesFromGame(pet);
+  const fingerprint = await shareFingerprint(pet, fromGame, extras);
+  if (synced[pet.content_hash] === fingerprint) return null;
+  const summary = await uploadPets([{ ...pet, notes: '' }], {
+    maxQuotaRetries: 5,
+    shouldCancel: () => !autoShareEnabled(),
+    upload: (p, db) => uploadPet(p, db, { ...quietShareOptions(fromGame), extras }),
+  });
+  const item = summary.items[0];
+  // A result with a content hash reached the catalogue (shared, already
+  // there, or held back by the options); a failure or a pet with no genome
+  // text has none and is tried again next time.
+  if (item && item.status !== 'failed' && item.contentHash) synced[pet.content_hash] = fingerprint;
+  return item ?? null;
 }
 
 async function runSweep(): Promise<BulkUploadSummary | null> {
   if (!autoShareEnabled()) return null;
   try {
-    const stored = get(settings)[AUTO_SHARE_SYNCED];
-    const synced: Record<string, string> =
-      stored && typeof stored === 'object' ? { ...(stored as Record<string, string>) } : {};
-    const due: Array<{ pet: Pet; extras: ShareExtras; fingerprint: string }> = [];
-    const fromCommunity = await communityHashes();
-    for (const pet of get(pets)) {
-      if (!pet.content_hash || !sweepable(pet) || fromCommunity.has(pet.content_hash)) continue;
-      const extras = await loadShareExtras(pet.content_hash).catch(() => ({}) as ShareExtras);
-      const fingerprint = await shareFingerprint(pet, extras);
-      if (synced[pet.content_hash] !== fingerprint) due.push({ pet, extras, fingerprint });
-    }
-    if (due.length === 0) return null;
-
-    const byId = new Map(due.map((d) => [d.pet.id, d]));
-    const summary = await uploadPets(
-      due.map((d) => ({ ...d.pet, notes: '' })),
-      {
-        interRequestDelayMs: 150,
-        maxQuotaRetries: 5,
-        upload: (p, db) => {
-          const entry = byId.get(p.id);
-          return uploadPet(p, db, { ...unreviewedShareOptions(p), extras: entry?.extras });
-        },
-      },
-    );
-    // A result with a content hash reached the catalogue (shared, already
-    // there, or held back by the options); a failure or a pet with no genome
-    // text has none and is tried again next time.
-    for (const item of summary.items) {
-      const entry = byId.get(item.petId);
-      if (entry && item.status !== 'failed' && item.contentHash) synced[entry.pet.content_hash] = entry.fingerprint;
+    const synced = readSynced();
+    const ledger = await communityLedger();
+    // Cheap first pass on the current store; each pet is checked again,
+    // fresh, when its turn comes.
+    const ids = get(pets)
+      .filter((p) => p.content_hash && !p.wild && !fromCommunity(p, ledger))
+      .map((p) => p.id);
+    const items: SweepItem[] = [];
+    for (const id of ids) {
+      if (!autoShareEnabled()) break;
+      const item = await enqueue(() => sweepPet(id, synced)).catch((err) => {
+        console.warn('auto-share sweep: a pet failed:', err);
+        return null;
+      });
+      if (!item) continue;
+      items.push(item);
+      await new Promise((resolve) => setTimeout(resolve, sweepDelayMs));
     }
     const live = new Set(get(pets).map((p) => p.content_hash));
     for (const hash of Object.keys(synced)) if (!live.has(hash)) delete synced[hash];
     await settingsActions.update(AUTO_SHARE_SYNCED, synced);
-    return summary;
+    if (items.length === 0) return null;
+    return {
+      created: items.filter((i) => i.status === 'created').length,
+      alreadyShared: items.filter((i) => i.status === 'already-shared').length,
+      skipped: items.filter((i) => i.status === 'skipped').length,
+      failed: items.filter((i) => i.status === 'failed').length,
+      items,
+    };
   } catch (err) {
     console.warn('auto-share sweep failed:', err);
     return null;
   }
+}
+
+/** Pause between swept pets, in ms, to ease the per-second write quota. */
+let sweepDelayMs = 150;
+
+/** Test seam: shorten the pause between swept pets. */
+export function setSweepDelayForTests(ms: number): void {
+  sweepDelayMs = ms;
 }

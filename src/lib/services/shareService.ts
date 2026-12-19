@@ -87,7 +87,7 @@ const DEFAULT_PAGE_SIZE = 50;
 const TAG_CAP = 30;
 const TAG_MAX_LEN = 64;
 /** Default local tag applied to pets imported from the community catalogue. */
-const COMMUNITY_TAG = 'community';
+export const COMMUNITY_TAG = 'community';
 
 /** Clamp a stored attribute to the published 0–100 integer range. */
 function clampAttribute(v: unknown): number {
