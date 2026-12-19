@@ -139,6 +139,25 @@ describe('Read stable: Genetics window', () => {
     expect(get(pets).find((p) => p.name === 'Bran')?.breed).toBe('Kurbone');
   });
 
+  it("still finds a pet whose saved breed disagrees with the panel's, and warns", async () => {
+    const roach = { ...pet, id: 31, name: 'Roach', breed: 'Paint', content_hash: 'hash-31' } as Pet;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: 'Roach', x: 120, y: 10, w: 60, h: 15 },
+        { text: 'Breed:', x: 10, y: 40, w: 50, h: 15 },
+        { text: 'Kurbone (Kb)', x: 120, y: 40, w: 90, h: 15 },
+      ],
+      portrait: null,
+      genetics: null,
+    });
+    const result = await readStable([roach], { portrait: false });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.read.pet?.id).toBe(31);
+    expect(result.read.breedFilled).toBeNull();
+    expect(result.read.breedDiffers).toEqual({ app: 'Paint', game: 'Kurbone' });
+  });
+
   it('needs the owning character to add from the screen', async () => {
     invoke.mockResolvedValueOnce(genetics(48, []));
     const result = await readStable([], { portrait: false });

@@ -74,6 +74,8 @@ export interface StableRead {
   attributes: AttributeOutcome;
   /** The breed this read set from the panel's Breed line, for a pet that had none. */
   breedFilled: string | null;
+  /** The panel shows a different breed from the one the pet has in the app. */
+  breedDiffers: { app: string; game: string } | null;
   father: Pet | null;
   mother: Pet | null;
   /** The Genetics window, when it was on screen. */
@@ -482,6 +484,7 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
     portrait: null,
     attributes: { kind: 'none' },
     breedFilled: null,
+    breedDiffers: null,
     father: fields.father ? matchPetName({ text: fields.father, steps: fields.steps?.father }, owned) : null,
     mother: fields.mother ? matchPetName({ text: fields.mother, steps: fields.steps?.mother }, owned) : null,
     genetics: null,
@@ -501,10 +504,14 @@ export async function readStable(pets: readonly Pet[], options: { portrait: bool
 
   if (g && !sameAnimal) read.genetics = await geneticsFor(g, await identify([geneticsName(g)], owned, {}, g));
   const panelName: NameRead = { text: fields.name, steps: fields.steps?.name };
-  const id =
-    sameAnimal && g
-      ? await identify([panelName, geneticsName(g)], owned, evidence, g)
-      : await identify([panelName], owned, evidence, null);
+  const names = sameAnimal && g ? [panelName, geneticsName(g)] : [panelName];
+  let id = await identify(names, owned, evidence, sameAnimal ? g : null);
+  // A breed that disagrees rules a pet out, to tell apart animals named
+  // alike. When that leaves none, the pet's saved breed may be the wrong
+  // one: match without it, and the read warns that the two differ.
+  if (id.kind === 'none' && evidence.breed) {
+    id = await identify(names, owned, { ...evidence, breed: null }, sameAnimal ? g : null);
+  }
   if (id.kind === 'choose') {
     read.choices = id.pets;
     if (g && sameAnimal) read.genetics = { kind: 'choose', name: g.name, pets: id.pets };
@@ -572,10 +579,12 @@ async function applyToPet(base: StableRead, pet: Pet, options: { portrait: boole
   // would hide the missing ones. A partial set is still compared.
   const update: Record<string, unknown> = {};
   // The breed, for a pet whose name did not give one: the panel's Breed line
-  // is the game's own word for it. A breed already set is left alone (one
-  // that disagrees with the panel keeps the read from matching this pet).
-  const breed = pet.breed ? null : panelBreed(fields.breed, pet.species);
+  // is the game's own word for it. A breed already set is left alone; one
+  // that disagrees is reported, for the user to fix.
+  const gameBreed = panelBreed(fields.breed, pet.species);
+  const breed = pet.breed ? null : gameBreed;
   if (breed) update.breed = breed;
+  if (pet.breed && gameBreed && gameBreed !== pet.breed) read.breedDiffers = { app: pet.breed, game: gameBreed };
   if (!pet.attributes_measured && Object.keys(fields.attributes).length > 0 && read.panelProblems.length === 0) {
     update.attributes = Object.fromEntries(Object.entries(fields.attributes).map(([k, a]) => [k, a.value]));
     const capped = Object.entries(fields.attributes)

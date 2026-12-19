@@ -43,6 +43,8 @@ interface Entry {
   read?: StableRead;
   error?: string;
   applied?: boolean;
+  /** "Use game breed" was pressed. */
+  breedApplied?: boolean;
   /** Name typed for "Add from screen", prefilled from what was read. */
   addName?: string;
   /** Owning character for "Add from screen", prefilled from Player.log or the last import. */
@@ -156,6 +158,13 @@ async function addFromScreen(entry: Entry): Promise<void> {
   );
   entries = entries.map((e) => (e.id === entry.id ? { ...e, added } : e));
   if (added.ok) await refreshMutations();
+}
+
+async function useGameBreed(entry: Entry): Promise<void> {
+  const read = entry.read;
+  if (!read?.pet || !read.breedDiffers) return;
+  await appState.updatePet(read.pet.id, { breed: read.breedDiffers.game });
+  entries = entries.map((e) => (e.id === entry.id ? { ...e, breedApplied: true } : e));
 }
 
 async function useGameValues(entry: Entry): Promise<void> {
@@ -359,6 +368,15 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                   {/if}
                   {#if read.breedFilled}
                     <li class="ok">Breed set to {read.breedFilled} from the game</li>
+                  {:else if read.breedDiffers}
+                    <li class="bad">
+                      Breed differs: app {read.breedDiffers.app}, game {read.breedDiffers.game}
+                      {#if entry.breedApplied}
+                        <span class="rs-ok-inline">Updated.</span>
+                      {:else}
+                        <button type="button" class="rs-btn" onclick={() => useGameBreed(entry)}>Use game breed</button>
+                      {/if}
+                    </li>
                   {/if}
                   {#if read.attributes.kind === 'filled'}
                     <li class="ok">
