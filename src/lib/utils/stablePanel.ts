@@ -330,7 +330,11 @@ export interface MatchablePet {
   attributes_measured?: boolean | number;
 }
 
-export type Identification<T> = { kind: 'match'; pet: T } | { kind: 'choose'; pets: T[] } | { kind: 'none' };
+/** `byGenome`: the gene grid on screen settled the match, whatever the name and panel say. */
+export type Identification<T> =
+  | { kind: 'match'; pet: T; byGenome?: boolean }
+  | { kind: 'choose'; pets: T[] }
+  | { kind: 'none' };
 
 /**
  * Slips between a name read and a pet's name. With the model's steps, how
@@ -429,7 +433,7 @@ export function identifyPet<T extends MatchablePet>(
     .filter((c) => !c.ruledOut);
   // The grid on screen is one pet's genes: that settles it.
   const byGenome = scored.filter((c) => c.sameGenome);
-  if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet };
+  if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet, byGenome: true };
   if (scored.length === 0) return { kind: 'none' };
   const best = Math.min(...scored.map((c) => c.score));
   // A slip weighs 3 in the score (see `score` above).

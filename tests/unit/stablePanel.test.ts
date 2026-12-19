@@ -226,6 +226,7 @@ describe('identifyPet', () => {
     expect(identifyPet(['Roach'], [a, b], {}, (p) => ({ genomeDiff: p === b ? 0 : 124 }))).toEqual({
       kind: 'match',
       pet: b,
+      byGenome: true,
     });
     expect(identifyPet(['Roach'], [a], {}, () => ({ genomeDiff: 124 }))).toEqual({ kind: 'none' });
   });

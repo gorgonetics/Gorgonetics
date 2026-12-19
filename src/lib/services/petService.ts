@@ -824,7 +824,8 @@ export async function uploadPet(content: string, options: UploadPetOptions = {})
   const defaults = getDefaultValues(genome.genome_type);
 
   const petGender = parsed?.gender ?? gender;
-  const petBreed = parsed?.breed || (wild ? await selectorBreed(entries, genome.genome_type) : (options.breed ?? ''));
+  const petBreed =
+    parsed?.breed || (wild ? await selectorBreed(entries, genome.genome_type) : '') || options.breed || '';
   const attrValues = parsed?.attributes ?? defaults;
 
   const positiveGenes = await countPositiveGenes(entries, genome.genome_type, petBreed);
