@@ -472,13 +472,18 @@ describe('firestore.rules — add-only corrections', () => {
     ['character', { character: 'Mallory' }],
     ['species', { species: 'Horse' }],
     ['gender', { gender: Gender.MALE }],
-    ['breed', { breed: 'FakeBreed' }],
     ['breeder', { breeder: 'Mallory' }],
   ])('rejects a correction that changes the identity field %s', async (_field, override) => {
     await batchWrite(VALID_DOC_ID);
     await expectRejected(setDoc(doc(collection(db, META_COLLECTION)), correctionMeta(VALID_DOC_ID, override)));
     // The defacement never landed — the base entry stays the only doc.
     expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(1);
+  });
+
+  it('accepts a correction that sets the breed (breed is correction-eligible)', async () => {
+    await batchWrite(VALID_DOC_ID);
+    await setDoc(doc(collection(db, META_COLLECTION)), correctionMeta(VALID_DOC_ID, { breed: 'Kurbone' }));
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 });
 

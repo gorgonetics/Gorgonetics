@@ -64,14 +64,20 @@ export function carriesReadings(attributes: Record<string, unknown> | undefined)
 /**
  * Resolve a catalogue entry's identity from its FIRST-share doc. The
  * catalogue is add-only and reads collapse a hash to its latest entry —
- * but only attributes/tags/notes are correction-eligible; the identity
- * fields (name/character/species/gender/breed/breeder) belong to the
- * first share. `firestore.rules` enforces that binding for new writes
+ * but only attributes/tags/notes/breed are correction-eligible; the identity
+ * fields (name/character/species/gender/breeder) belong to the first share.
+ * `firestore.rules` enforces that binding for new writes
  * (identityMatchesFirstShare); this client-side merge is defence in
  * depth for corrections that predate the rule (issue #393 — a hostile
  * "correction" could rename/re-species someone else's published pet).
  *
- * Returns `latest` with the six identity fields overwritten from `base`.
+ * Breed is a fact about the animal that its owner often sets only after the
+ * first share (an unstructured name parses to no breed), so a correction may
+ * fill it in or fix it. An empty breed on the latest entry never blanks one
+ * set earlier: corrections from apps that pinned breed to the first share
+ * carry the base's value, which is often empty.
+ *
+ * Returns `latest` with the five identity fields overwritten from `base`.
  * When `latest` IS the base entry the merge is a no-op.
  */
 export function mergeCorrectionIdentity(latest: SharedPet, base: SharedPet): SharedPet {
@@ -81,9 +87,20 @@ export function mergeCorrectionIdentity(latest: SharedPet, base: SharedPet): Sha
     character: base.character,
     species: base.species,
     gender: base.gender,
-    breed: base.breed,
+    breed: latest.breed || base.breed,
     breeder: base.breeder,
   };
+}
+
+/**
+ * The breed a catalogue entry resolves to: the newest non-empty breed among
+ * its metadata docs, ordered newest first. `''` when none carries one.
+ * Skipping empty values keeps a breed fix from being undone by a later
+ * correction that only changed attributes and carried the base's blank
+ * breed (see `mergeCorrectionIdentity`).
+ */
+export function latestBreed(newestFirst: { breed: string }[]): string {
+  return newestFirst.find((entry) => entry.breed)?.breed ?? '';
 }
 
 /**

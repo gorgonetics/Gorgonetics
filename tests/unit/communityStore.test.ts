@@ -524,7 +524,8 @@ describe('community.svelte.ts — add-only latest-per-hash dedup', () => {
     expect(merged.character).toBe('Player');
     expect(merged.species).toBe('BeeWasp');
     expect(merged.gender).toBe(Gender.FEMALE);
-    expect(merged.breed).toBe('');
+    // Breed is correction-eligible, so the correction's value stands.
+    expect(merged.breed).toBe('FakeBreed');
     expect(merged.breeder).toBe('Player');
     // Correction-eligible fields still come from the latest entry.
     expect(merged.notes).toBe('rude notes');

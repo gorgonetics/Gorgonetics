@@ -68,7 +68,7 @@ import { loadShareExtras, storeCommunityExtras } from '#lib/services/shareExtras
 import { Gender, type ListPetsOpts, type Pet, type SharedPet, type SharedPetsPage } from '#lib/types/index.js';
 import { isPermissionDenied } from '#lib/utils/error.js';
 import { sha256Hex } from '#lib/utils/hash.js';
-import { ATTRIBUTE_KEYS, carriesReadings, mergeCorrectionIdentity } from '#lib/utils/sharedPet.js';
+import { ATTRIBUTE_KEYS, carriesReadings, latestBreed, mergeCorrectionIdentity } from '#lib/utils/sharedPet.js';
 import {
   extrasPayload,
   latestShareExtras,
@@ -118,7 +118,7 @@ export interface UploadPetOptions {
    */
   onlyIfShared?: boolean;
   /**
-   * Publish the catalogue's latest attributes and tags instead of this
+   * Publish the catalogue's latest attributes, tags and breed instead of this
    * pet's, so only the extras can change. For pets whose local attributes
    * may be unreviewed defaults. An entry with no published attributes is
    * left alone (`not-shared`).
@@ -232,6 +232,7 @@ async function uploadPetMetadata(
   const base = toMetadataSharedPet(baseSnap);
   const allSnaps = [baseSnap, ...corrSnap.docs];
   const latest = mergeCorrectionIdentity(toMetadataSharedPet(pickLatestSnapshot(allSnaps)), base);
+  latest.breed = latestBreed(newestFirst(allSnaps).map(toMetadataSharedPet));
   const published = latestShareExtras(newestFirst(allSnaps).map((s) => readShareExtras(s.data() ?? {})));
   const extras = mergeShareExtras(localExtras, published);
   if (opts.keepPublishedMetadata && !latest.attributes) {
@@ -246,14 +247,16 @@ async function uploadPetMetadata(
     payload.tags = latest.tags;
   }
 
-  // Attributes/tags/notes differ from the latest entry: append a correction.
+  // Attributes/tags/notes/breed differ from the latest entry: append a correction.
   // The genome blob is unchanged, so this is a single metadata write under
   // an auto-ID with a `contentHash` back-reference. Add-only — the prior
   // entries stay, and reads resolve to this newest one. Identity fields are
   // pinned to the first-share doc's values: firestore.rules rejects a
   // correction whose identity differs from the base entry
   // (identityMatchesFirstShare), so a locally-renamed pet re-shares its
-  // corrected attributes/tags without tripping permission-denied.
+  // corrected attributes/tags without tripping permission-denied. Breed is
+  // correction-eligible: the local breed wins, and a pet with none keeps
+  // the published one.
   // Preserve already-published notes when this share carries none (bulk/auto),
   // so a correction appended for an attribute/tag change can't blank them.
   const preservedNotes = (pet.notes ?? '') || (latest.notes ?? '');
@@ -266,7 +269,7 @@ async function uploadPetMetadata(
     character: base.character,
     species: base.species,
     gender: base.gender,
-    breed: base.breed,
+    breed: opts.keepPublishedMetadata ? latest.breed : pet.breed || latest.breed,
     breeder: base.breeder,
     contentHash: pet.content_hash,
   });
@@ -358,10 +361,10 @@ function pickLatestSnapshot(snaps: DocumentSnapshot<DocumentData>[]): DocumentSn
 /**
  * True when the already-published latest metadata equals what `pet` would
  * publish now — the signal to skip an add-only correction. Compares only
- * the correction-eligible fields (notes/tags/attributes);
+ * the correction-eligible fields (notes/tags/attributes/breed);
  * `uploadedAt`/`appVersion`/`schemaVersion` are expected to drift and don't
  * count as a change, and the identity fields (name/character/species/
- * gender/breed/breeder) are bound to the first share by firestore.rules —
+ * gender/breeder) are bound to the first share by firestore.rules —
  * a local rename can't be published, so counting it as a difference would
  * append a no-op correction on every re-share. A legacy entry with no
  * attributes never matches a pet that now carries them, so re-sharing an
@@ -374,6 +377,10 @@ function metadataMatches(existing: SharedPet, pet: Pet): boolean {
   // correction that silently wipes notes the user published via per-pet share.
   const petNotes = pet.notes ?? '';
   if (petNotes && petNotes !== (existing.notes ?? '')) return false;
+  // Likewise an empty local breed carries no opinion; a set one that differs
+  // from the published breed is a correction, so a breed set after the first
+  // share reaches the catalogue.
+  if (pet.breed && pet.breed !== existing.breed) return false;
   if (!sameStringSet(existing.tags, sanitizeTags(pet.tags))) return false;
   return sameAttributes(existing.attributes, buildAttributes(pet));
 }
@@ -631,6 +638,7 @@ export async function getSharedPet(contentHash: string, db: Firestore = defaultF
   if (baseSnap.exists()) {
     pet = mergeCorrectionIdentity(pet, toMetadataSharedPet(baseSnap));
   }
+  pet.breed = latestBreed(newestFirst(metaSnaps).map(toMetadataSharedPet));
   // Each extra from the newest entry carrying it: a correction from an app
   // that predates a field must not hide what an earlier entry published.
   pet = { ...pet, ...latestShareExtras(newestFirst(metaSnaps).map((s) => readShareExtras(s.data() ?? {}))) };

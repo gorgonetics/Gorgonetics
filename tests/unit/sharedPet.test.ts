@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_ATTRIBUTE_VALUE, type SharedPet } from '#lib/types/index.js';
-import { PREVIEW_PET_ID, sharedPetToPet } from '#lib/utils/sharedPet.js';
+import { latestBreed, mergeCorrectionIdentity, PREVIEW_PET_ID, sharedPetToPet } from '#lib/utils/sharedPet.js';
 
 function makeShared(overrides: Partial<SharedPet> = {}): SharedPet {
   return {
@@ -49,5 +49,20 @@ describe('sharedPetToPet', () => {
     expect(pet.species).toBe('Horse');
     expect(pet.breed).toBe('Standardbred');
     expect(pet.name).toBe('Dobbin');
+  });
+});
+
+describe('breed resolution (breed is correction-eligible)', () => {
+  const entry = (breed: string, isCorrection: boolean) =>
+    ({ contentHash: 'h', isCorrection, name: 'N', breed }) as unknown as SharedPet;
+
+  it('takes a correction breed over the base, but never blanks one', () => {
+    expect(mergeCorrectionIdentity(entry('Kurbone', true), entry('', false)).breed).toBe('Kurbone');
+    expect(mergeCorrectionIdentity(entry('', true), entry('Kurbone', false)).breed).toBe('Kurbone');
+  });
+
+  it('latestBreed returns the newest non-empty breed', () => {
+    expect(latestBreed([{ breed: '' }, { breed: 'Kurbone' }, { breed: 'Other' }])).toBe('Kurbone');
+    expect(latestBreed([{ breed: '' }])).toBe('');
   });
 });
