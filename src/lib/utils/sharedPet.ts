@@ -64,43 +64,74 @@ export function carriesReadings(attributes: Record<string, unknown> | undefined)
 /**
  * Resolve a catalogue entry's identity from its FIRST-share doc. The
  * catalogue is add-only and reads collapse a hash to its latest entry —
- * but only attributes/tags/notes/breed/name are correction-eligible; the
- * identity fields (character/species/gender/breeder) belong to the first share.
- * `firestore.rules` enforces that binding for new writes
- * (identityMatchesFirstShare); this client-side merge is defence in
- * depth for corrections that predate the rule (issue #393 — a hostile
+ * but only attributes/tags/notes are latest-wins; the identity fields
+ * (name/character/species/gender/breed/breeder) belong to the first share.
+ * `firestore.rules` enforces that binding for new writes, except for name
+ * and breed (identityMatchesFirstShare); this client-side merge is defence
+ * in depth for corrections that predate the rule (issue #393 — a hostile
  * "correction" could rename/re-species someone else's published pet).
+ * Name and breed are then resolved across all the entry's docs by
+ * `resolveNameAndBreed`.
  *
- * Breed and name are what an owner most often fixes after the first share
- * (an unstructured name parses to no breed; a structured name can carry a
- * typo), so a correction may change them. An empty breed on the latest entry never blanks one
- * set earlier: corrections from apps that pinned breed to the first share
- * carry the base's value, which is often empty.
- *
- * Returns `latest` with the four identity fields overwritten from `base`.
+ * Returns `latest` with the six identity fields overwritten from `base`.
  * When `latest` IS the base entry the merge is a no-op.
  */
 export function mergeCorrectionIdentity(latest: SharedPet, base: SharedPet): SharedPet {
   return {
     ...latest,
-    name: latest.name || base.name,
+    name: base.name,
     character: base.character,
     species: base.species,
     gender: base.gender,
-    breed: latest.breed || base.breed,
+    breed: base.breed,
     breeder: base.breeder,
   };
 }
 
 /**
- * The breed a catalogue entry resolves to: the newest non-empty breed among
- * its metadata docs, ordered newest first. `''` when none carries one.
- * Skipping empty values keeps a breed fix from being undone by a later
- * correction that only changed attributes and carried the base's blank
- * breed (see `mergeCorrectionIdentity`).
+ * First app version whose corrections publish the owner's name and breed.
+ * Earlier versions copy the first share's values onto every correction.
  */
-export function latestBreed(newestFirst: { breed: string }[]): string {
-  return newestFirst.find((entry) => entry.breed)?.breed ?? '';
+export const NAME_BREED_CORRECTIONS_SINCE = [0, 13, 3] as const;
+
+function atLeast(version: string, min: readonly number[]): boolean {
+  const parts = version.split(/[.+-]/).map((p) => Number.parseInt(p, 10));
+  for (let i = 0; i < min.length; i++) {
+    const v = Number.isFinite(parts[i]) ? parts[i] : 0;
+    if (v !== min[i]) return v > min[i];
+  }
+  return true;
+}
+
+type NameBreedDoc = Pick<SharedPet, 'name' | 'breed' | 'isCorrection' | 'appVersion'>;
+
+/**
+ * The name and breed a catalogue entry resolves to, from its metadata docs
+ * ordered newest first. Both are correction-eligible: an owner often fixes
+ * them after the first share (an unstructured name parses to no breed; a
+ * structured name can carry a typo).
+ *
+ * The newest doc with an opinion wins. A blank value has none. Nor does a
+ * correction from an app older than `NAME_BREED_CORRECTIONS_SINCE` that
+ * repeats the first share's value: those apps copy it onto every
+ * correction, so counting it would let any later attribute or look
+ * correction from an old app undo a rename. With no base doc in hand (a
+ * page of the list without it), the newest non-blank value wins.
+ */
+export function resolveNameAndBreed(
+  newestFirst: readonly NameBreedDoc[],
+  base: NameBreedDoc | undefined,
+): { name: string; breed: string } {
+  const pick = (key: 'name' | 'breed'): string => {
+    for (const doc of newestFirst) {
+      const value = doc[key];
+      if (!value) continue;
+      if (!doc.isCorrection || !base) return value;
+      if (value !== base[key] || atLeast(doc.appVersion ?? '', NAME_BREED_CORRECTIONS_SINCE)) return value;
+    }
+    return base?.[key] ?? '';
+  };
+  return { name: pick('name'), breed: pick('breed') };
 }
 
 /**
@@ -112,15 +143,12 @@ export function latestBreed(newestFirst: { breed: string }[]): string {
  * accumulated list (not just each page) also catches the case where a base
  * entry and its correction straddle a page boundary.
  *
- * Identity binding (issue #393): only attributes/tags/notes are
- * correction-eligible — the identity fields (name/character/species/
- * gender/breed/breeder) belong to the first-share entry. firestore.rules
- * enforces that for new writes; this merge covers already-poisoned
- * pre-rule corrections. When the kept row is a correction and its base
- * (first-share) entry is encountered later in the accumulated list, the
- * base's identity fields overwrite the correction's. A correction whose
- * base hasn't been paged in yet is shown as-is (best effort — the detail
- * view's `getSharedPet` always fetches the base doc and re-merges).
+ * Identity binding (issue #393): character/species/gender/breeder belong to
+ * the first-share entry. When the kept row is a correction and its base
+ * (first-share) entry is in the accumulated list, the base's identity fields
+ * overwrite the correction's. Name and breed are resolved across every doc
+ * seen for the hash (`resolveNameAndBreed`), as `getSharedPet` resolves them,
+ * so the list, the detail view and the study corpus agree.
  *
  * Accepted residual risk (review #3): a correction paged in before its base
  * shows the correction's own identity in the list. For rule-compliant docs
@@ -132,18 +160,22 @@ export function latestBreed(newestFirst: { breed: string }[]): string {
  * corrections whose base simply isn't paged in — the common case).
  */
 export function dedupeLatest(pets: SharedPet[]): SharedPet[] {
-  const indexByHash = new Map<string, number>();
+  const docsByHash = new Map<string, SharedPet[]>();
   const out: SharedPet[] = [];
   for (const pet of pets) {
-    const keptIndex = indexByHash.get(pet.contentHash);
-    if (keptIndex === undefined) {
-      indexByHash.set(pet.contentHash, out.length);
+    const docs = docsByHash.get(pet.contentHash);
+    if (docs) docs.push(pet);
+    else {
+      docsByHash.set(pet.contentHash, [pet]);
       out.push(pet);
-    } else if (!pet.isCorrection && out[keptIndex].isCorrection) {
-      out[keptIndex] = mergeCorrectionIdentity(out[keptIndex], pet);
     }
   }
-  return out;
+  return out.map((kept) => {
+    const docs = docsByHash.get(kept.contentHash) ?? [kept];
+    const base = docs.find((d) => !d.isCorrection);
+    const merged = base && kept.isCorrection ? mergeCorrectionIdentity(kept, base) : kept;
+    return { ...merged, ...resolveNameAndBreed(docs, base) };
+  });
 }
 
 export function sharedPetToPet(shared: SharedPet): Pet {

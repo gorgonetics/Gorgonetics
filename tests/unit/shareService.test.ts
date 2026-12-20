@@ -499,6 +499,66 @@ describe('shareService.uploadPet — add-only corrections', () => {
     expect(payload.breed).toBe('Kurbone');
   });
 
+  it("keeps the owner's name and breed for a Community pet (tag or option)", async () => {
+    for (const [pet, opts] of [
+      [makePet({ name: 'ImporterRename', breed: 'Other', tags: ['community'], intelligence: 1 }), {}],
+      [makePet({ name: 'ImporterRename', breed: 'Other', intelligence: 1 }), { keepPublishedNames: true }],
+    ] as const) {
+      setDocMock.mockClear();
+      getDocMock
+        .mockResolvedValueOnce(readSnap(matchingMeta({ breed: 'Kurbone' }), { id: RAW_TEXT_HASH }))
+        .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+      await uploadPet(pet, undefined, opts);
+      const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+      expect(payload.name).toBe('Buzz');
+      expect(payload.breed).toBe('Kurbone');
+    }
+  });
+
+  it('keeps the published name when the local one is longer than the rules accept', async () => {
+    getDocMock
+      .mockResolvedValueOnce(readSnap(matchingMeta(), { id: RAW_TEXT_HASH }))
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+    const result = await uploadPet(makePet({ name: 'x'.repeat(101), intelligence: 1 }));
+    expect(result.status).toBe('created');
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.name).toBe('Buzz');
+  });
+
+  it("does not let an older app's correction undo a rename", async () => {
+    getDocMock
+      .mockResolvedValueOnce(
+        readSnap(matchingMeta({ uploadedAt: Timestamp.fromDate(new Date('2026-05-01T00:00:00Z')) }), {
+          id: RAW_TEXT_HASH,
+        }),
+      )
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+    getDocsMock.mockResolvedValueOnce({
+      docs: [
+        readSnap(
+          matchingMeta({
+            contentHash: RAW_TEXT_HASH,
+            name: 'Renamed',
+            appVersion: '0.13.3',
+            uploadedAt: Timestamp.fromDate(new Date('2026-06-01T00:00:00Z')),
+          }),
+          { id: 'auto-rename' },
+        ),
+        readSnap(
+          matchingMeta({
+            contentHash: RAW_TEXT_HASH,
+            appVersion: '0.13.2',
+            uploadedAt: Timestamp.fromDate(new Date('2026-07-01T00:00:00Z')),
+          }),
+          { id: 'auto-old-app' },
+        ),
+      ],
+    } as never);
+
+    const result = await uploadPet(makePet({ name: 'Renamed' }));
+    expect(result.status).toBe('already-shared');
+  });
+
   it('resolves the latest entry across base + corrections before deciding', async () => {
     // Base (older) differs, but a correction (newer) already matches → no-op.
     getDocMock

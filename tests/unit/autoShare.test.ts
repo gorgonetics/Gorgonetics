@@ -270,13 +270,14 @@ describe('autoShareReadPet', () => {
     expect(await uploadOptions(2)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
   });
 
-  it('only corrects a community pet, even with a structured name (ledger or tag)', async () => {
+  it("only corrects a community pet, even with a structured name, keeping the owner's name (ledger or tag)", async () => {
+    const community = { onlyIfShared: true, keepPublishedMetadata: true, keepPublishedNames: true };
     h.community = ['hash-1'];
-    expect(await uploadOptions(1)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
+    expect(await uploadOptions(1)).toEqual(community);
     vi.mocked(uploadPet).mockReset();
     resetDb();
     h.pets.set([{ ...STRUCTURED_1, content_hash: 'hash-1', tags: ['community'] }]);
-    expect(await uploadOptions(1)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
+    expect(await uploadOptions(1)).toEqual(community);
   });
 
   it('does nothing when the setting is off', async () => {
@@ -549,6 +550,12 @@ describe('sweepAutoShare', () => {
       h.pets.set([{ ...A, name: 'Sb M 50 50 50 50 50 50 51', breed: 'Kurbone' }, B, C]);
       await autoShareChangedPets([1]);
       expect(uploaded()).toEqual([1, 1]);
+    });
+
+    it('publishes a hand edit to a plain-named pet as a reviewed correction', async () => {
+      uploadAll();
+      await autoShareChangedPets([6]);
+      expect(vi.mocked(uploadPet).mock.calls[0][2]).toEqual({ onlyIfShared: true, extras: {} });
     });
 
     it('skips community and wild pets', async () => {

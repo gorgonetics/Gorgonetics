@@ -697,6 +697,9 @@ export async function refreshStudyCorpus(
     await report({ phase: 'catalogue', done: pages.length, total: 0 });
   } while (cursor);
   const metadata = new Map<string, SharedPet>(dedupeLatest(pages).map((pet) => [pet.contentHash, pet]));
+  // The whole catalogue is in hand: bring imported Community pets in line
+  // with it too, for free. Background; never rejects.
+  void import('#lib/services/communitySync.js').then((m) => m.syncCommunityPets(metadata)).catch(() => {});
 
   const genomes = new Map<string, string>();
   cursor = null;
