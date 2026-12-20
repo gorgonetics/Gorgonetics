@@ -67,6 +67,7 @@ vi.mock('#lib/services/shareExtrasService.js', () => ({ loadShareExtras: vi.fn(a
 import {
   AUTO_SHARE_ON_IMPORT,
   AUTO_SHARE_SYNCED,
+  autoShareChangedPets,
   autoShareImportedPets,
   autoShareReadPet,
   setSweepDelayForTests,
@@ -269,13 +270,14 @@ describe('autoShareReadPet', () => {
     expect(await uploadOptions(2)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
   });
 
-  it('only corrects a community pet, even with a structured name (ledger or tag)', async () => {
+  it("only corrects a community pet, even with a structured name, keeping the owner's name (ledger or tag)", async () => {
+    const community = { onlyIfShared: true, keepPublishedMetadata: true, keepPublishedNames: true };
     h.community = ['hash-1'];
-    expect(await uploadOptions(1)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
+    expect(await uploadOptions(1)).toEqual(community);
     vi.mocked(uploadPet).mockReset();
     resetDb();
     h.pets.set([{ ...STRUCTURED_1, content_hash: 'hash-1', tags: ['community'] }]);
-    expect(await uploadOptions(1)).toEqual({ onlyIfShared: true, keepPublishedMetadata: true });
+    expect(await uploadOptions(1)).toEqual(community);
   });
 
   it('does nothing when the setting is off', async () => {
@@ -520,6 +522,61 @@ describe('sweepAutoShare', () => {
   it('never rejects', async () => {
     uploadPetsMock.mockRejectedValue(new Error('boom'));
     expect(await sweepAutoShare()).toBeNull();
+  });
+
+  describe('autoShareChangedPets', () => {
+    it('re-shares an edited pet now and records only its fingerprint', async () => {
+      uploadAll();
+      h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: { 'hash-b': 'kept' } });
+      await autoShareChangedPets([1]);
+      expect(uploaded()).toEqual([1]);
+      expect(vi.mocked(uploadPet).mock.calls[0][2]).toEqual({ extras: {} });
+      expect(Object.keys(stored()).sort()).toEqual(['hash-a', 'hash-b']);
+      expect(stored()['hash-b']).toBe('kept');
+    });
+
+    it('re-shares after a rename or breed change, and skips an unchanged pet', async () => {
+      uploadAll();
+      await autoShareChangedPets([1]);
+      h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: stored() });
+      uploadPetsMock.mockClear();
+
+      await autoShareChangedPets([1]);
+      expect(uploadPetsMock).not.toHaveBeenCalled();
+
+      h.pets.set([{ ...A, name: 'Sb M 50 50 50 50 50 50 51' }, B, C]);
+      await autoShareChangedPets([1]);
+      h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: stored() });
+      h.pets.set([{ ...A, name: 'Sb M 50 50 50 50 50 50 51', breed: 'Kurbone' }, B, C]);
+      await autoShareChangedPets([1]);
+      expect(uploaded()).toEqual([1, 1]);
+    });
+
+    it('publishes a hand edit to a plain-named pet as a reviewed correction', async () => {
+      uploadAll();
+      await autoShareChangedPets([6]);
+      expect(vi.mocked(uploadPet).mock.calls[0][2]).toEqual({ onlyIfShared: true, extras: {} });
+    });
+
+    it('skips community and wild pets', async () => {
+      uploadAll();
+      h.community = ['hash-a'];
+      h.pets.set([A, { ...C, wild: true }]);
+      await autoShareChangedPets([1, 6]);
+      expect(uploadPetsMock).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when auto-share is off', async () => {
+      uploadAll();
+      h.settings.set({});
+      await autoShareChangedPets([1]);
+      expect(uploadPetsMock).not.toHaveBeenCalled();
+    });
+
+    it('never rejects', async () => {
+      uploadPetsMock.mockRejectedValue(new Error('boom'));
+      await expect(autoShareChangedPets([1])).resolves.toBeUndefined();
+    });
   });
 });
 

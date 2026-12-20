@@ -119,7 +119,7 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** Hashes the import ledger marks as from the community catalogue; only `hash` when given. */
-async function communityLedger(hash?: string): Promise<Set<string>> {
+export async function communityLedger(hash?: string): Promise<Set<string>> {
   const rows = await getDb().select<{ content_hash: string }[]>(
     hash === undefined
       ? "SELECT content_hash FROM imported_files WHERE source_path LIKE 'community:%'"
@@ -135,7 +135,7 @@ async function communityLedger(hash?: string): Promise<Set<string>> {
  * and old backfills rewrite its source path, so the community tag counts
  * too. `stabled` does not: players unstable their own pets as well.
  */
-function fromCommunity(pet: Pet, ledger: Set<string>): boolean {
+export function fromCommunity(pet: Pet, ledger: Set<string>): boolean {
   return ledger.has(pet.content_hash) || (pet.tags ?? []).includes(COMMUNITY_TAG);
 }
 
@@ -210,7 +210,11 @@ async function shareReadPet(petId: number): Promise<BulkUploadSummary | null> {
   if (!pet) return null;
   try {
     const community = fromCommunity(pet, await communityLedger(pet.content_hash));
-    const options = community ? CORRECTION_ONLY : quietShareOptions(await attributesFromGame(pet));
+    // Another player's pet: its name and breed are the owner's, so an
+    // importer's local rename stays local.
+    const options = community
+      ? { ...CORRECTION_ONLY, keepPublishedNames: true }
+      : quietShareOptions(await attributesFromGame(pet));
     return await uploadPets([{ ...pet, notes: '' }], {
       maxQuotaRetries: 5,
       upload: (p, db) => uploadPet(p, db, options),
@@ -228,6 +232,8 @@ function shareFingerprint(pet: Pet, fromGame: boolean, extras: ShareExtras): Pro
     JSON.stringify({
       fromGame,
       attributes: ATTRIBUTE_KEYS.map((k) => record[k] ?? null),
+      name: pet.name ?? '',
+      breed: pet.breed ?? '',
       tags: [...sanitizeTags(pet.tags)].sort(),
       extras,
     }),
@@ -245,7 +251,7 @@ let sweeping: Promise<BulkUploadSummary | null> | null = null;
  * Background catch-up for auto-share: publish every local pet whose
  * shareable data changed since auto-share last checked it, so players never
  * have to re-share by hand. A pet counts as changed when its fingerprint
- * (attributes, tags, look, mutations, parents) differs from the one stored
+ * (attributes, name, breed, tags, look, mutations, parents) differs from the one stored
  * under `AUTO_SHARE_SYNCED`; the first sweep checks every pet once. Each pet
  * is shared as a stable read shares it, from the store as it is when its
  * turn comes, and the catalogue dedupes, so a pet that is up to date costs
@@ -280,8 +286,21 @@ export function sweepAutoShareWhenPetsLoad(): void {
 
 type SweepItem = BulkUploadSummary['items'][number];
 
-/** Share one pet for the sweep, as it is in the store now. Null when skipped. */
-async function sweepPet(petId: number, synced: Record<string, string>): Promise<SweepItem | null> {
+/**
+ * Upload options for a pet the player just edited by hand. The edit is the
+ * review: the pet's own attributes and tags are published, but only as a
+ * correction to an entry already shared, unless they came from the game, when
+ * the first share goes ahead as it would for an import.
+ */
+function editedShareOptions(fromGame: boolean): UploadPetOptions {
+  return fromGame ? {} : { onlyIfShared: true };
+}
+
+/**
+ * Share one pet for the sweep, as it is in the store now. Null when skipped.
+ * `edited`: the player just changed it by hand (see `autoShareChangedPets`).
+ */
+async function sweepPet(petId: number, synced: Record<string, string>, edited = false): Promise<SweepItem | null> {
   if (!autoShareEnabled()) return null;
   const pet = get(pets).find((p) => p.id === petId);
   if (!pet?.content_hash || pet.wild) return null;
@@ -293,7 +312,8 @@ async function sweepPet(petId: number, synced: Record<string, string>): Promise<
   const summary = await uploadPets([{ ...pet, notes: '' }], {
     maxQuotaRetries: 5,
     shouldCancel: () => !autoShareEnabled(),
-    upload: (p, db) => uploadPet(p, db, { ...quietShareOptions(fromGame), extras }),
+    upload: (p, db) =>
+      uploadPet(p, db, { ...(edited ? editedShareOptions(fromGame) : quietShareOptions(fromGame)), extras }),
   });
   const item = summary.items[0];
   // A result with a content hash reached the catalogue (shared, already
@@ -301,6 +321,37 @@ async function sweepPet(petId: number, synced: Record<string, string>): Promise<
   // text has none and is tried again next time.
   if (item && item.status !== 'failed' && item.contentHash) synced[pet.content_hash] = fingerprint;
   return item ?? null;
+}
+
+/**
+ * Re-share pets the player just edited (attributes, name, breed, tags; "Use
+ * game values" included), if auto-share is on, so a correction reaches the
+ * catalogue now rather than at the next startup sweep. Each pet goes through
+ * the sweep's own path, with its fingerprint gate and skips (wild,
+ * community), but as a reviewed share: a hand edit publishes the pet's own
+ * attributes and tags to an entry already shared (`editedShareOptions`),
+ * where the sweep would keep the catalogue's. Only the fingerprints of these
+ * pets are written back, over the latest stored map, so a sweep running at
+ * the same time keeps its own. Never rejects.
+ */
+export async function autoShareChangedPets(petIds: readonly number[]): Promise<void> {
+  if (petIds.length === 0 || !autoShareEnabled()) return;
+  try {
+    const synced = readSynced();
+    const before = { ...synced };
+    for (const id of petIds) {
+      await enqueue(() => sweepPet(id, synced, true)).catch((err) => {
+        console.warn('auto-share after an edit: a pet failed:', err);
+      });
+    }
+    const changed = Object.keys(synced).filter((hash) => synced[hash] !== before[hash]);
+    if (changed.length === 0) return;
+    const latest = readSynced();
+    for (const hash of changed) latest[hash] = synced[hash];
+    await settingsActions.update(AUTO_SHARE_SYNCED, latest);
+  } catch (err) {
+    console.warn('auto-share after an edit failed:', err);
+  }
 }
 
 async function runSweep(): Promise<BulkUploadSummary | null> {

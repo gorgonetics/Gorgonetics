@@ -23,6 +23,9 @@ onMount(async () => {
   // With auto-share on, publish pets changed since the last check, in the
   // background. A no-op when auto-share is off.
   void import('#lib/services/autoShare.js').then((m) => m.sweepAutoShareWhenPetsLoad());
+  // Bring pets imported from the Community tab in line with their owners'
+  // corrections, at most once a day.
+  void import('#lib/services/communitySync.js').then((m) => m.syncCommunityPetsWhenPetsLoad());
 });
 </script>
 

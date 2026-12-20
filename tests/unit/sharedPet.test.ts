@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_ATTRIBUTE_VALUE, type SharedPet } from '#lib/types/index.js';
-import { PREVIEW_PET_ID, sharedPetToPet } from '#lib/utils/sharedPet.js';
+import { dedupeLatest, PREVIEW_PET_ID, resolveNameAndBreed, sharedPetToPet } from '#lib/utils/sharedPet.js';
 
 function makeShared(overrides: Partial<SharedPet> = {}): SharedPet {
   return {
@@ -49,5 +49,41 @@ describe('sharedPetToPet', () => {
     expect(pet.species).toBe('Horse');
     expect(pet.breed).toBe('Standardbred');
     expect(pet.name).toBe('Dobbin');
+  });
+});
+
+describe('resolveNameAndBreed (name and breed are correction-eligible)', () => {
+  const base = { name: 'Thunderr', breed: '', isCorrection: false, appVersion: '0.13.2' };
+  const fix = { name: 'Thunder', breed: 'Kurbone', isCorrection: true, appVersion: '0.13.3' };
+
+  it('takes the newest correction that changes them', () => {
+    expect(resolveNameAndBreed([fix, base], base)).toEqual({ name: 'Thunder', breed: 'Kurbone' });
+  });
+
+  it("ignores an older app's correction that repeats the first share's values", () => {
+    const oldApp = { name: 'Thunderr', breed: '', isCorrection: true, appVersion: '0.13.2' };
+    expect(resolveNameAndBreed([oldApp, fix, base], base)).toEqual({ name: 'Thunder', breed: 'Kurbone' });
+  });
+
+  it("honours a current app's correction back to the first share's name", () => {
+    const revert = { name: 'Thunderr', breed: '', isCorrection: true, appVersion: '0.14.0' };
+    expect(resolveNameAndBreed([revert, fix, base], base)).toEqual({ name: 'Thunderr', breed: 'Kurbone' });
+  });
+
+  it('falls back to the first share, or the newest value with no base in hand', () => {
+    expect(resolveNameAndBreed([base], base)).toEqual({ name: 'Thunderr', breed: '' });
+    expect(resolveNameAndBreed([fix], undefined)).toEqual({ name: 'Thunder', breed: 'Kurbone' });
+  });
+
+  it('dedupeLatest resolves them across every doc, as the detail view does', () => {
+    const doc = (over: Partial<SharedPet>) =>
+      ({ contentHash: 'h', tags: [], species: 'Horse', ...over }) as unknown as SharedPet;
+    const rows = dedupeLatest([
+      doc({ name: 'Thunderr', breed: '', isCorrection: true, appVersion: '0.13.2' }),
+      doc({ name: 'Thunder', breed: 'Kurbone', isCorrection: true, appVersion: '0.13.3' }),
+      doc({ name: 'Thunderr', breed: '', isCorrection: false, appVersion: '0.13.2' }),
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: 'Thunder', breed: 'Kurbone' });
   });
 });

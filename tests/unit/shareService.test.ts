@@ -377,7 +377,7 @@ describe('shareService.uploadPet — add-only corrections', () => {
     // reject a correction whose identity differs. The local pet was
     // renamed and re-bred; the appended correction must carry the BASE
     // doc's identity so the write passes the rules, while still
-    // publishing the corrected attributes.
+    // publishing the corrected attributes and breed.
     getDocMock
       .mockResolvedValueOnce(
         readSnap(
@@ -395,8 +395,9 @@ describe('shareService.uploadPet — add-only corrections', () => {
     expect(result.status).toBe('created');
     expect(setDoc).toHaveBeenCalledTimes(1);
     const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
-    expect(payload.name).toBe('CatalogueName');
-    expect(payload.breed).toBe('CatalogueBreed');
+    // Name and breed are correction-eligible: the local ones are published.
+    expect(payload.name).toBe('LocalRename');
+    expect(payload.breed).toBe('LocalBreed');
     expect(payload.character).toBe('PlayerOne');
     expect(payload.species).toBe('BeeWasp');
     expect(payload.gender).toBe(Gender.FEMALE);
@@ -406,18 +407,156 @@ describe('shareService.uploadPet — add-only corrections', () => {
     expect(payload.contentHash).toBe(RAW_TEXT_HASH);
   });
 
-  it('treats a rename-only local change as already-shared (identity is not correction-eligible)', async () => {
-    // Identity fields can't be published via a correction, so a local
-    // rename with identical notes/tags/attributes must be an idempotent
-    // no-op — NOT an appended no-op correction on every re-share.
+  it('appends a correction for a rename-only local change (name is correction-eligible)', async () => {
     getDocMock
       .mockResolvedValueOnce(readSnap(matchingMeta(), { id: RAW_TEXT_HASH }))
       .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
 
     const result = await uploadPet(makePet({ name: 'RenamedLocally' }));
+    expect(result.status).toBe('created');
+    expect(writeBatch).not.toHaveBeenCalled();
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.name).toBe('RenamedLocally');
+    expect(payload.character).toBe('PlayerOne');
+  });
+
+  it('publishes a rename even when the published attributes are kept', async () => {
+    getDocMock
+      .mockResolvedValueOnce(readSnap(matchingMeta(), { id: RAW_TEXT_HASH }))
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet({ name: 'RenamedLocally', intelligence: 1 }), undefined, {
+      keepPublishedMetadata: true,
+    });
+    expect(result.status).toBe('created');
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.name).toBe('RenamedLocally');
+    expect(payload.attributes).toEqual(FIXTURE_ATTRS);
+  });
+
+  it('appends a correction when only the breed was set after the first share', async () => {
+    // A horse shared before its breed was known: the catalogue holds ''.
+    getDocMock
+      .mockResolvedValueOnce(readSnap(matchingMeta({ breed: '' }), { id: RAW_TEXT_HASH }))
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet({ breed: 'Kurbone' }));
+    expect(result.status).toBe('created');
+    expect(setDoc).toHaveBeenCalledTimes(1);
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.breed).toBe('Kurbone');
+    expect(payload.contentHash).toBe(RAW_TEXT_HASH);
+  });
+
+  it('treats a published breed as shared when a later correction carried a blank one', async () => {
+    // Base '' → breed fix 'Kurbone' → an older app's attribute-only
+    // correction that pinned breed to the base's ''. The breed fix stands.
+    getDocMock
+      .mockResolvedValueOnce(
+        readSnap(matchingMeta({ uploadedAt: Timestamp.fromDate(new Date('2026-05-01T00:00:00Z')) }), {
+          id: RAW_TEXT_HASH,
+        }),
+      )
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+    getDocsMock.mockResolvedValueOnce({
+      docs: [
+        readSnap(
+          matchingMeta({
+            contentHash: RAW_TEXT_HASH,
+            breed: 'Kurbone',
+            uploadedAt: Timestamp.fromDate(new Date('2026-06-01T00:00:00Z')),
+          }),
+          { id: 'auto-breed' },
+        ),
+        readSnap(
+          matchingMeta({
+            contentHash: RAW_TEXT_HASH,
+            breed: '',
+            uploadedAt: Timestamp.fromDate(new Date('2026-07-01T00:00:00Z')),
+          }),
+          { id: 'auto-old-app' },
+        ),
+      ],
+    } as never);
+
+    const result = await uploadPet(makePet({ breed: 'Kurbone' }));
     expect(result.status).toBe('already-shared');
     expect(setDoc).not.toHaveBeenCalled();
-    expect(writeBatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the published breed when the local pet has none', async () => {
+    getDocMock
+      .mockResolvedValueOnce(
+        readSnap(matchingMeta({ breed: 'Kurbone', tags: ['stale'] }), {
+          id: RAW_TEXT_HASH,
+        }),
+      )
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+
+    const result = await uploadPet(makePet({ breed: '' }));
+    expect(result.status).toBe('created');
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.breed).toBe('Kurbone');
+  });
+
+  it("keeps the owner's name and breed for a Community pet (tag or option)", async () => {
+    for (const [pet, opts] of [
+      [makePet({ name: 'ImporterRename', breed: 'Other', tags: ['community'], intelligence: 1 }), {}],
+      [makePet({ name: 'ImporterRename', breed: 'Other', intelligence: 1 }), { keepPublishedNames: true }],
+    ] as const) {
+      setDocMock.mockClear();
+      getDocMock
+        .mockResolvedValueOnce(readSnap(matchingMeta({ breed: 'Kurbone' }), { id: RAW_TEXT_HASH }))
+        .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+      await uploadPet(pet, undefined, opts);
+      const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+      expect(payload.name).toBe('Buzz');
+      expect(payload.breed).toBe('Kurbone');
+    }
+  });
+
+  it('keeps the published name when the local one is longer than the rules accept', async () => {
+    getDocMock
+      .mockResolvedValueOnce(readSnap(matchingMeta(), { id: RAW_TEXT_HASH }))
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+    const result = await uploadPet(makePet({ name: 'x'.repeat(101), intelligence: 1 }));
+    expect(result.status).toBe('created');
+    const payload = setDocMock.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.name).toBe('Buzz');
+  });
+
+  it("does not let an older app's correction undo a rename", async () => {
+    getDocMock
+      .mockResolvedValueOnce(
+        readSnap(matchingMeta({ uploadedAt: Timestamp.fromDate(new Date('2026-05-01T00:00:00Z')) }), {
+          id: RAW_TEXT_HASH,
+        }),
+      )
+      .mockResolvedValueOnce(readSnap({ genomeData: RAW_TEXT }));
+    getDocsMock.mockResolvedValueOnce({
+      docs: [
+        readSnap(
+          matchingMeta({
+            contentHash: RAW_TEXT_HASH,
+            name: 'Renamed',
+            appVersion: '0.13.3',
+            uploadedAt: Timestamp.fromDate(new Date('2026-06-01T00:00:00Z')),
+          }),
+          { id: 'auto-rename' },
+        ),
+        readSnap(
+          matchingMeta({
+            contentHash: RAW_TEXT_HASH,
+            appVersion: '0.13.2',
+            uploadedAt: Timestamp.fromDate(new Date('2026-07-01T00:00:00Z')),
+          }),
+          { id: 'auto-old-app' },
+        ),
+      ],
+    } as never);
+
+    const result = await uploadPet(makePet({ name: 'Renamed' }));
+    expect(result.status).toBe('already-shared');
   });
 
   it('resolves the latest entry across base + corrections before deciding', async () => {
@@ -666,7 +805,7 @@ describe('shareService.getSharedPet', () => {
     expect(pet?.genomeData).toBeUndefined();
   });
 
-  it('resolves the latest correction over the base entry (latest-wins), identity from the base', async () => {
+  it('resolves the latest correction over the base entry (latest-wins), name included', async () => {
     // Base entry (older) + a correction doc (newer, carries the hash as a
     // field). getSharedPet must return the newest correction-eligible
     // fields (attributes/tags/notes) — but the identity fields stay the
@@ -693,7 +832,8 @@ describe('shareService.getSharedPet', () => {
     } as never);
 
     const pet = await getSharedPet(RAW_TEXT_HASH);
-    expect(pet?.name).toBe('OldName');
+    // Name is correction-eligible: the correction's ('Buzz') wins.
+    expect(pet?.name).toBe('Buzz');
     expect(pet?.contentHash).toBe(RAW_TEXT_HASH);
     expect(pet?.notes).toBe('corrected notes');
     expect(pet?.attributes).toEqual({ ...FIXTURE_ATTRS, intelligence: 90 });
@@ -702,9 +842,9 @@ describe('shareService.getSharedPet', () => {
 
   it('ignores identity fields on a hostile correction (defacement attempt, issue #393)', async () => {
     // A pre-rule "correction" that tries to rewrite someone else's entry:
-    // new name/character/species/gender/breed/breeder. The read must pin
-    // every identity field to the first-share doc and honour only the
-    // correction-eligible attributes/tags/notes.
+    // new character/species/gender/breeder. The read must pin every
+    // identity field to the first-share doc and honour only the
+    // correction-eligible attributes/tags/notes/breed/name.
     getDocMock
       .mockResolvedValueOnce(
         readSnap(matchingMeta({ uploadedAt: Timestamp.fromDate(new Date('2026-05-01T00:00:00Z')) }), {
@@ -735,13 +875,13 @@ describe('shareService.getSharedPet', () => {
 
     const pet = await getSharedPet(RAW_TEXT_HASH);
     // Identity: first-share values, not the hostile correction's.
-    expect(pet?.name).toBe('Buzz');
+    expect(pet?.name).toBe('HACKED');
     expect(pet?.character).toBe('PlayerOne');
     expect(pet?.species).toBe('BeeWasp');
     expect(pet?.gender).toBe(Gender.FEMALE);
-    expect(pet?.breed).toBe('');
     expect(pet?.breeder).toBe('PlayerOne');
-    // Correction-eligible fields still resolve latest-wins.
+    // Correction-eligible fields still resolve latest-wins; breed is one.
+    expect(pet?.breed).toBe('FakeBreed');
     expect(pet?.notes).toBe('rude notes');
     expect(pet?.tags).toEqual(['defaced']);
     expect(pet?.attributes).toEqual({ ...FIXTURE_ATTRS, ferocity: 100 });
