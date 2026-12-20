@@ -43,6 +43,8 @@ interface Entry {
   read?: StableRead;
   error?: string;
   applied?: boolean;
+  /** "Use game breed" was pressed. */
+  breedApplied?: boolean;
   /** Name typed for "Add from screen", prefilled from what was read. */
   addName?: string;
   /** Owning character for "Add from screen", prefilled from Player.log or the last import. */
@@ -147,14 +149,25 @@ function hasLookalikes(name: string | undefined): boolean {
 async function addFromScreen(entry: Entry): Promise<void> {
   const g = entry.read?.genetics;
   if (g?.kind !== 'unmatched' || !g.importable) return;
+  // The panel's gender and breed are this animal's only when the panel and
+  // the Genetics window show the same one.
+  const same = !!entry.read?.sameAnimal;
   const added = await importFromScreen(
     g.importable,
     entry.addName ?? '',
     entry.addCharacter ?? '',
-    entry.read?.gender ?? null,
+    same ? (entry.read?.gender ?? null) : null,
+    same ? (entry.read?.fields.breed ?? null) : null,
   );
   entries = entries.map((e) => (e.id === entry.id ? { ...e, added } : e));
   if (added.ok) await refreshMutations();
+}
+
+async function useGameBreed(entry: Entry): Promise<void> {
+  const read = entry.read;
+  if (!read?.pet || !read.breedDiffers) return;
+  await appState.updatePet(read.pet.id, { breed: read.breedDiffers.game });
+  entries = entries.map((e) => (e.id === entry.id ? { ...e, breedApplied: true } : e));
 }
 
 async function useGameValues(entry: Entry): Promise<void> {
@@ -267,6 +280,8 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                   Which animal is “{entry.read.fields.name}”?
                 {:else if entry.read?.genetics?.kind === 'choose'}
                   Which animal is “{entry.read.genetics.name}”?
+                {:else if entry.read && entry.read.breedConflict.length > 0}
+                  Is “{entry.read.fields.name}” one of your animals?
                 {:else if entry.read}
                   No pet named “{entry.read.fields.name ?? (entry.read.genetics?.kind === 'unmatched' ? entry.read.genetics.name : '?')}”
                 {:else}
@@ -311,6 +326,18 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                   {/each}
                 </div>
               {:else if !read.pet}
+                {#if read.breedConflict.length > 0}
+                  <p class="rs-muted" data-testid="read-stable-breed-conflict">
+                    The game shows a {read.fields.breed ?? 'different breed'}, but your animal{read.breedConflict.length > 1 ? 's' : ''}
+                    with this name {read.breedConflict.length > 1 ? 'have' : 'has'} another breed saved. If it is the same
+                    animal, pick it (its breed can then be corrected); otherwise it is a different animal.
+                  </p>
+                  <div class="rs-choices">
+                    {#each read.breedConflict as c (c.id)}
+                      <button type="button" class="rs-btn" disabled={busy} onclick={() => choose(entry, c)}>{c.name}{describe(c)}</button>
+                    {/each}
+                  </div>
+                {/if}
                 {#if read.genetics?.kind === 'unmatched' && read.genetics.importable}
                   {#if entry.added?.ok}
                     <p class="rs-ok-inline">{entry.added.text} Read it again to record its look and portrait.</p>
@@ -355,6 +382,22 @@ function lookText(read: StableRead): { ok: boolean; text: string } | null {
                   {/if}
                   {#if read.portrait}
                     <li class:ok={read.portrait.ok} class:bad={!read.portrait.ok}>{read.portrait.text}</li>
+                  {/if}
+                  {#if read.breedFilled}
+                    <li class="ok">Breed set to {read.breedFilled} from the game</li>
+                  {:else if read.breedDiffers}
+                    <li class="bad">
+                      {#if read.breedDiffers.app}
+                        Breed differs: app {read.breedDiffers.app}, game {read.breedDiffers.game}
+                      {:else}
+                        No breed saved; the game shows {read.breedDiffers.game}
+                      {/if}
+                      {#if entry.breedApplied}
+                        <span class="rs-ok-inline">Updated.</span>
+                      {:else}
+                        <button type="button" class="rs-btn" onclick={() => useGameBreed(entry)}>Use game breed</button>
+                      {/if}
+                    </li>
                   {/if}
                   {#if read.attributes.kind === 'filled'}
                     <li class="ok">

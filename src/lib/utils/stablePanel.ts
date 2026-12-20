@@ -278,6 +278,28 @@ export function panelBreedName(breed: string | null | undefined): string | null 
   return b ? b : null;
 }
 
+/**
+ * The app's breed for the panel's Breed line ("Kurbone (Kb)" → "Kurbone"),
+ * out of `breeds` (the species' breed names, e.g. `BREEDS_BY_SPECIES.horse`).
+ * Allows one OCR slip in the name, or takes the code in brackets when it is
+ * one of the breeds' codes. Null when the line names none of them.
+ */
+export function breedFromPanel(text: string | null | undefined, breeds: Record<string, string>): string | null {
+  const name = panelBreedName(text);
+  if (!name) return null;
+  const names = Object.keys(breeds);
+  const close = names.filter((b) => nameDistance(name, b) <= 1);
+  if (close.length === 1) return close[0];
+  const exact = close.find((b) => b.toLowerCase() === name.toLowerCase());
+  if (exact) return exact;
+  const code = text
+    ?.match(/\(([^)]+)\)/)?.[1]
+    ?.trim()
+    .toLowerCase();
+  const byCode = code ? names.filter((b) => breeds[b].toLowerCase() === code) : [];
+  return byCode.length === 1 ? byCode[0] : null;
+}
+
 /** What else the read shows about the animal, besides its name. */
 export interface ReadEvidence {
   gender?: PanelGender | null;
@@ -308,7 +330,11 @@ export interface MatchablePet {
   attributes_measured?: boolean | number;
 }
 
-export type Identification<T> = { kind: 'match'; pet: T } | { kind: 'choose'; pets: T[] } | { kind: 'none' };
+/** `byGenome`: the gene grid on screen settled the match, whatever the name and panel say. */
+export type Identification<T> =
+  | { kind: 'match'; pet: T; byGenome?: boolean }
+  | { kind: 'choose'; pets: T[] }
+  | { kind: 'none' };
 
 /**
  * Slips between a name read and a pet's name. With the model's steps, how
@@ -407,7 +433,7 @@ export function identifyPet<T extends MatchablePet>(
     .filter((c) => !c.ruledOut);
   // The grid on screen is one pet's genes: that settles it.
   const byGenome = scored.filter((c) => c.sameGenome);
-  if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet };
+  if (byGenome.length === 1) return { kind: 'match', pet: byGenome[0].pet, byGenome: true };
   if (scored.length === 0) return { kind: 'none' };
   const best = Math.min(...scored.map((c) => c.score));
   // A slip weighs 3 in the score (see `score` above).

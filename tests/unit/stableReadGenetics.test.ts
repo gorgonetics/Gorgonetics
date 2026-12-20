@@ -15,7 +15,9 @@ vi.mock('#lib/utils/environment.js', async (orig) => ({
 const invoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
 
-const { applyChoice, importFromScreen, loadMutations, readStable } = await import('#lib/services/stableReadService.js');
+const { applyChoice, importFromScreen, loadMutations, panelBreed, readStable } = await import(
+  '#lib/services/stableReadService.js'
+);
 const { appState, pets } = await import('#lib/stores/pets.js');
 const { get } = await import('svelte/store');
 const { sha256Hex } = await import('#lib/utils/hash.js');
@@ -104,6 +106,114 @@ describe('Read stable: Genetics window', () => {
     expect((await loadMutations()).get(pet?.content_hash ?? '')?.genes).toEqual(['02A1']);
     expect(pet?.content_hash).toBe(await sha256Hex(pet?.genome_text ?? ''));
     expect(pet?.genome_text).toContain('Character=Tester\n');
+  });
+
+  it('takes the breed from the panel when the name gives none, on add and on a later read', async () => {
+    invoke.mockResolvedValueOnce(genetics(48, []));
+    const result = await readStable([], { portrait: false });
+    const g = result.ok ? result.read.genetics : null;
+    if (g?.kind !== 'unmatched' || !g.importable) throw new Error('expected an importable read');
+    tauri = false;
+    expect((await importFromScreen(g.importable, 'Roach', 'Tester', null, 'Paint (Pt)')).ok).toBe(true);
+    expect((await importFromScreen(g.importable, 'Bran', 'Tester')).ok).toBe(true);
+    await appState.loadPets();
+    expect(get(pets).find((p) => p.name === 'Roach')?.breed).toBe('Paint');
+    const bran = get(pets).find((p) => p.name === 'Bran');
+    expect(bran?.breed).toBe('');
+
+    tauri = true;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: 'Bran', x: 120, y: 10, w: 60, h: 15 },
+        { text: 'Breed:', x: 10, y: 40, w: 50, h: 15 },
+        { text: 'Kurbone (Kb)', x: 120, y: 40, w: 90, h: 15 },
+      ],
+      portrait: null,
+      genetics: null,
+    });
+    const reread = await readStable(get(pets), { portrait: false });
+    if (!reread.ok) throw new Error(reread.reason);
+    expect(reread.read.pet?.id).toBe(bran?.id);
+    expect(reread.read.breedFilled).toBe('Kurbone');
+    tauri = false;
+    await appState.loadPets();
+    expect(get(pets).find((p) => p.name === 'Bran')?.breed).toBe('Kurbone');
+  });
+
+  it("asks about a pet whose saved breed disagrees with the panel's, and warns once picked", async () => {
+    const roach = { ...pet, id: 31, name: 'Roach', breed: 'Paint', content_hash: 'hash-31' } as Pet;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: 'Roach', x: 120, y: 10, w: 60, h: 15 },
+        { text: 'Breed:', x: 10, y: 40, w: 50, h: 15 },
+        { text: 'Kurbone (Kb)', x: 120, y: 40, w: 90, h: 15 },
+      ],
+      portrait: null,
+      genetics: null,
+    });
+    // Another animal may share the name: nothing is written until the user says.
+    const result = await readStable([roach], { portrait: false });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.read.pet).toBeNull();
+    expect(result.read.breedConflict.map((p) => p.id)).toEqual([31]);
+    const done = await applyChoice(result.read, roach, { portrait: false });
+    expect(done.pet?.id).toBe(31);
+    expect(done.breedFilled).toBeNull();
+    expect(done.breedDiffers).toEqual({ app: 'Paint', game: 'Kurbone' });
+  });
+
+  it('matches a pet whose breed disagrees when the Genetics window shows its genes', async () => {
+    invoke.mockResolvedValueOnce(genetics(48, []));
+    const first = await readStable([], { portrait: false });
+    const g = first.ok ? first.read.genetics : null;
+    if (g?.kind !== 'unmatched' || !g.importable) throw new Error('expected an importable read');
+    tauri = false;
+    expect((await importFromScreen(g.importable, 'Roach', 'Tester', null, 'Paint (Pt)')).ok).toBe(true);
+    await appState.loadPets();
+    const roach = get(pets).find((p) => p.name === 'Roach');
+
+    tauri = true;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: 'Roach', x: 120, y: 10, w: 60, h: 15 },
+        { text: 'Breed:', x: 10, y: 40, w: 50, h: 15 },
+        { text: 'Kurbone (Kb)', x: 120, y: 40, w: 90, h: 15 },
+      ],
+      portrait: null,
+      genetics: { name: 'Roach', mutated: [], rows: 48, columns: 48, symbols: 1521, genome: GENOME },
+    });
+    const result = await readStable(get(pets), { portrait: false });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.read.pet?.id).toBe(roach?.id);
+    expect(result.read.breedConflict).toEqual([]);
+    expect(result.read.breedDiffers).toEqual({ app: 'Paint', game: 'Kurbone' });
+  });
+
+  it("reads a breed only off a horse's panel: a bee or wasp's has no Breed line", () => {
+    expect(panelBreed('Kurbone (Kb)', 'horse')).toBe('Kurbone');
+    expect(panelBreed('Bee', 'beewasp')).toBeNull();
+  });
+
+  it('does not fill in the breed from a name matched with a slip', async () => {
+    const sint = { ...pet, id: 32, name: 'Sint', breed: '', content_hash: 'hash-32' } as Pet;
+    invoke.mockResolvedValueOnce({
+      lines: [
+        { text: 'Name:', x: 10, y: 10, w: 50, h: 15 },
+        { text: '5int', x: 120, y: 10, w: 60, h: 15 },
+        { text: 'Breed:', x: 10, y: 40, w: 50, h: 15 },
+        { text: 'Kurbone (Kb)', x: 120, y: 40, w: 90, h: 15 },
+      ],
+      portrait: null,
+      genetics: null,
+    });
+    const result = await readStable([sint], { portrait: false });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.read.pet?.id).toBe(32);
+    expect(result.read.breedFilled).toBeNull();
+    expect(result.read.breedDiffers).toEqual({ app: '', game: 'Kurbone' });
   });
 
   it('needs the owning character to add from the screen', async () => {

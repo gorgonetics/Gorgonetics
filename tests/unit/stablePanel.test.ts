@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { HORSE_BREEDS } from '#lib/types/index.js';
 import {
+  breedFromPanel,
   fixBreedPrefix,
   genderInName,
   identifyPet,
@@ -224,6 +226,7 @@ describe('identifyPet', () => {
     expect(identifyPet(['Roach'], [a, b], {}, (p) => ({ genomeDiff: p === b ? 0 : 124 }))).toEqual({
       kind: 'match',
       pet: b,
+      byGenome: true,
     });
     expect(identifyPet(['Roach'], [a], {}, () => ({ genomeDiff: 124 }))).toEqual({ kind: 'none' });
   });
@@ -244,5 +247,23 @@ describe('genderInName', () => {
     expect(genderInName('F 8B2 44I3 folder')).toBe('Female');
     expect(genderInName('Roach')).toBeNull();
     expect(genderInName('Fancy M')).toBeNull();
+  });
+});
+
+describe('breedFromPanel', () => {
+  it("takes the breed the panel's Breed line names", () => {
+    expect(breedFromPanel('Kurbone (Kb)', HORSE_BREEDS)).toBe('Kurbone');
+    expect(breedFromPanel('Plateau Pony (Po)', HORSE_BREEDS)).toBe('Plateau Pony');
+  });
+
+  it('allows an OCR slip in the name, or falls back on the code', () => {
+    expect(breedFromPanel('Kurb0ne (Kb)', HORSE_BREEDS)).toBe('Kurbone');
+    expect(breedFromPanel('Xyzzyq (Pt)', HORSE_BREEDS)).toBe('Paint');
+  });
+
+  it('gives nothing for a line that names no breed', () => {
+    expect(breedFromPanel(null, HORSE_BREEDS)).toBeNull();
+    expect(breedFromPanel('', HORSE_BREEDS)).toBeNull();
+    expect(breedFromPanel('Konekonyan', HORSE_BREEDS)).toBeNull();
   });
 });
