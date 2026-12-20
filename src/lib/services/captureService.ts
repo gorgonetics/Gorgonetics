@@ -16,7 +16,7 @@ import {
   isBreedScoped,
   pinnedFromPublished,
   STUDYABLE_SPECIES,
-  studyRunFor,
+  studyRunIgnoringUploads,
 } from '#lib/services/studyService.js';
 import { type BreedingPairResult, Gender, type Pet } from '#lib/types/index.js';
 import { type AttributeMagnitudes, EMPTY_MAGNITUDES, hasMagnitudes, magnitudeOf } from '#lib/utils/attributePoints.js';
@@ -230,7 +230,7 @@ export async function projectWildAttributes(pet: Pet): Promise<WildProjection | 
     getGeneEffectsCached(species),
     attributeMagnitudesFor(species).catch(() => EMPTY_MAGNITUDES),
     pinnedFromPublished(species).catch(() => undefined),
-    studyRunFor(species).catch((error: unknown) => {
+    studyRunIgnoringUploads(species).catch((error: unknown) => {
       console.warn('projectWildAttributes: study failed, using published bases only', error);
       return null;
     }),
