@@ -189,17 +189,18 @@ service cloud.firestore {
 
 
     // A correction may not rewrite the identity of the pet it corrects —
-    // only attributes/tags/notes/breed (plus version stamps) are correction-
-    // eligible. Breed is a property of the animal that the owner may only
-    // learn (or fix) after the first share, like its attributes, so it is
-    // left out here. Compare the five identity fields against the FIRST-share
+    // only attributes/tags/notes/breed/name (plus version stamps) are
+    // correction-eligible. Breed and name are what the owner most often
+    // fixes after the first share (a name typo, a breed an unparsed name
+    // left blank), so they are left out here. Compare the four identity
+    // fields (character/species/gender/breeder) against the FIRST-share
     // doc, whose ID is the hash itself; without this bind, anyone could
     // append a "correction" with arbitrary name/species/… for someone
     // else's published pet and permanently deface the catalogue entry
     // (reads resolve latest-wins and update/delete are denied). Rules
     // have no `let`, so the get() result is bound exactly once by passing
     // its data through a function argument. The two functions inline to a
-    // single get() plus five equality checks (~20 evaluated expressions) —
+    // single get() plus four equality checks (~20 evaluated expressions) —
     // comfortably inside the 1000-expression budget (see the create rule
     // below).
     function identityMatchesFirstShare(data) {
@@ -207,8 +208,7 @@ service cloud.firestore {
     }
 
     function identityEquals(data, base) {
-      return data.name == base.name
-        && data.character == base.character
+      return data.character == base.character
         && data.species == base.species
         && data.gender == base.gender
         && data.breeder == base.breeder;
@@ -236,7 +236,7 @@ service cloud.firestore {
     //     correction can never precede a first share — and its identity
     //     fields must equal the first-share doc's (identityMatchesFirstShare
     //     above), so a correction can never deface someone else's entry.
-    //     Breed is the one exception: it is correction-eligible.
+    //     Breed and name are the exceptions: they are correction-eligible.
     //
     // update/delete stay denied — corrections are appends, never edits.
     match /pets/{docId} {
@@ -275,7 +275,7 @@ service cloud.firestore {
                           // already published the genome — it cannot bootstrap
                           // the genome in its own batch.
                           && exists(/databases/$(db)/documents/genomes/$(request.resource.data.contentHash))
-                          // Identity binding: the five identity fields must
+                          // Identity binding: the four identity fields must
                           // equal the first-share doc's (see the function
                           // comment above). Ordered after exists() so the
                           // get() only runs for a plausible correction.

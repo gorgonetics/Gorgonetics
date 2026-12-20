@@ -64,26 +64,26 @@ export function carriesReadings(attributes: Record<string, unknown> | undefined)
 /**
  * Resolve a catalogue entry's identity from its FIRST-share doc. The
  * catalogue is add-only and reads collapse a hash to its latest entry —
- * but only attributes/tags/notes/breed are correction-eligible; the identity
- * fields (name/character/species/gender/breeder) belong to the first share.
+ * but only attributes/tags/notes/breed/name are correction-eligible; the
+ * identity fields (character/species/gender/breeder) belong to the first share.
  * `firestore.rules` enforces that binding for new writes
  * (identityMatchesFirstShare); this client-side merge is defence in
  * depth for corrections that predate the rule (issue #393 — a hostile
  * "correction" could rename/re-species someone else's published pet).
  *
- * Breed is a fact about the animal that its owner often sets only after the
- * first share (an unstructured name parses to no breed), so a correction may
- * fill it in or fix it. An empty breed on the latest entry never blanks one
+ * Breed and name are what an owner most often fixes after the first share
+ * (an unstructured name parses to no breed; a structured name can carry a
+ * typo), so a correction may change them. An empty breed on the latest entry never blanks one
  * set earlier: corrections from apps that pinned breed to the first share
  * carry the base's value, which is often empty.
  *
- * Returns `latest` with the five identity fields overwritten from `base`.
+ * Returns `latest` with the four identity fields overwritten from `base`.
  * When `latest` IS the base entry the merge is a no-op.
  */
 export function mergeCorrectionIdentity(latest: SharedPet, base: SharedPet): SharedPet {
   return {
     ...latest,
-    name: base.name,
+    name: latest.name || base.name,
     character: base.character,
     species: base.species,
     gender: base.gender,

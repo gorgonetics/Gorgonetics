@@ -86,6 +86,18 @@ let loadGeneration = 0;
 let markerOpSeq = 0;
 const markerOps = new Map<string, number>();
 
+/**
+ * Publish edits to pets that are already shared, if auto-share is on (see
+ * `autoShareChangedPets`). Imported lazily: auto-share reads this store, and
+ * the catalogue client is only loaded when it is needed. Fire and forget;
+ * never rejects.
+ */
+function reshareEdited(petIds: number[]): void {
+  void import('#lib/services/autoShare.js')
+    .then((m) => m.autoShareChangedPets(petIds))
+    .catch((err) => console.warn('auto-share after an edit could not start:', err));
+}
+
 export const appState = {
   async loadPets() {
     const myGeneration = ++loadGeneration;
@@ -131,6 +143,7 @@ export const appState = {
       error.set(null);
       await petService.updatePet(petId, updateData);
       await this.loadPets();
+      reshareEdited([petId]);
     } catch (err: unknown) {
       error.set(`Failed to update pet: ${errorMessage(err)}`);
       throw err;
@@ -155,6 +168,7 @@ export const appState = {
       // Reload whatever landed, including a partial batch.
       await this.loadPets();
       loading.set(false);
+      reshareEdited(updates.map((u) => u.petId));
     }
   },
 

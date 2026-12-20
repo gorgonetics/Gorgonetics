@@ -228,6 +228,8 @@ function shareFingerprint(pet: Pet, fromGame: boolean, extras: ShareExtras): Pro
     JSON.stringify({
       fromGame,
       attributes: ATTRIBUTE_KEYS.map((k) => record[k] ?? null),
+      name: pet.name ?? '',
+      breed: pet.breed ?? '',
       tags: [...sanitizeTags(pet.tags)].sort(),
       extras,
     }),
@@ -245,7 +247,7 @@ let sweeping: Promise<BulkUploadSummary | null> | null = null;
  * Background catch-up for auto-share: publish every local pet whose
  * shareable data changed since auto-share last checked it, so players never
  * have to re-share by hand. A pet counts as changed when its fingerprint
- * (attributes, tags, look, mutations, parents) differs from the one stored
+ * (attributes, name, breed, tags, look, mutations, parents) differs from the one stored
  * under `AUTO_SHARE_SYNCED`; the first sweep checks every pet once. Each pet
  * is shared as a stable read shares it, from the store as it is when its
  * turn comes, and the catalogue dedupes, so a pet that is up to date costs
@@ -301,6 +303,35 @@ async function sweepPet(petId: number, synced: Record<string, string>): Promise<
   // text has none and is tried again next time.
   if (item && item.status !== 'failed' && item.contentHash) synced[pet.content_hash] = fingerprint;
   return item ?? null;
+}
+
+/**
+ * Re-share pets the player just edited (attributes, name, breed, tags; "Use
+ * game values" included), if auto-share is on, so a correction reaches the
+ * catalogue now rather than at the next startup sweep. Each pet goes through
+ * the sweep's own path: same fingerprint gate, same rules for what may be
+ * published, same skips (wild, community). Only the fingerprints of these
+ * pets are written back, over the latest stored map, so a sweep running at
+ * the same time keeps its own. Never rejects.
+ */
+export async function autoShareChangedPets(petIds: readonly number[]): Promise<void> {
+  if (petIds.length === 0 || !autoShareEnabled()) return;
+  try {
+    const synced = readSynced();
+    const before = { ...synced };
+    for (const id of petIds) {
+      await enqueue(() => sweepPet(id, synced)).catch((err) => {
+        console.warn('auto-share after an edit: a pet failed:', err);
+      });
+    }
+    const changed = Object.keys(synced).filter((hash) => synced[hash] !== before[hash]);
+    if (changed.length === 0) return;
+    const latest = readSynced();
+    for (const hash of changed) latest[hash] = synced[hash];
+    await settingsActions.update(AUTO_SHARE_SYNCED, latest);
+  } catch (err) {
+    console.warn('auto-share after an edit failed:', err);
+  }
 }
 
 async function runSweep(): Promise<BulkUploadSummary | null> {

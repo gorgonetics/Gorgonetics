@@ -465,7 +465,8 @@ describe('community.svelte.ts — add-only latest-per-hash dedup', () => {
 
     expect(communityView.pets).toHaveLength(2);
     const dup = communityView.pets.find((p) => p.contentHash === 'dup');
-    expect(dup?.name).toBe('Original');
+    // Name is correction-eligible, so the correction's rename stands.
+    expect(dup?.name).toBe('Corrected');
     expect(dup?.notes).toBe('corrected notes');
     expect(dup?.uploadedAt).toEqual(new Date('2026-06-01T00:00:00Z'));
   });
@@ -491,7 +492,7 @@ describe('community.svelte.ts — add-only latest-per-hash dedup', () => {
 
     const dups = communityView.pets.filter((p) => p.contentHash === 'dup');
     expect(dups).toHaveLength(1);
-    expect(dups[0].name).toBe('Original');
+    expect(dups[0].name).toBe('Corrected');
     expect(dups[0].tags).toEqual(['updated']);
   });
 
@@ -520,7 +521,8 @@ describe('community.svelte.ts — add-only latest-per-hash dedup', () => {
 
     expect(communityView.pets).toHaveLength(1);
     const merged = communityView.pets[0];
-    expect(merged.name).toBe('Original');
+    // Name is correction-eligible.
+    expect(merged.name).toBe('HACKED');
     expect(merged.character).toBe('Player');
     expect(merged.species).toBe('BeeWasp');
     expect(merged.gender).toBe(Gender.FEMALE);

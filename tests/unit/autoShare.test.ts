@@ -67,6 +67,7 @@ vi.mock('#lib/services/shareExtrasService.js', () => ({ loadShareExtras: vi.fn(a
 import {
   AUTO_SHARE_ON_IMPORT,
   AUTO_SHARE_SYNCED,
+  autoShareChangedPets,
   autoShareImportedPets,
   autoShareReadPet,
   setSweepDelayForTests,
@@ -520,6 +521,55 @@ describe('sweepAutoShare', () => {
   it('never rejects', async () => {
     uploadPetsMock.mockRejectedValue(new Error('boom'));
     expect(await sweepAutoShare()).toBeNull();
+  });
+
+  describe('autoShareChangedPets', () => {
+    it('re-shares an edited pet now and records only its fingerprint', async () => {
+      uploadAll();
+      h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: { 'hash-b': 'kept' } });
+      await autoShareChangedPets([1]);
+      expect(uploaded()).toEqual([1]);
+      expect(vi.mocked(uploadPet).mock.calls[0][2]).toEqual({ extras: {} });
+      expect(Object.keys(stored()).sort()).toEqual(['hash-a', 'hash-b']);
+      expect(stored()['hash-b']).toBe('kept');
+    });
+
+    it('re-shares after a rename or breed change, and skips an unchanged pet', async () => {
+      uploadAll();
+      await autoShareChangedPets([1]);
+      h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: stored() });
+      uploadPetsMock.mockClear();
+
+      await autoShareChangedPets([1]);
+      expect(uploadPetsMock).not.toHaveBeenCalled();
+
+      h.pets.set([{ ...A, name: 'Sb M 50 50 50 50 50 50 51' }, B, C]);
+      await autoShareChangedPets([1]);
+      h.settings.set({ [AUTO_SHARE_ON_IMPORT]: true, [AUTO_SHARE_SYNCED]: stored() });
+      h.pets.set([{ ...A, name: 'Sb M 50 50 50 50 50 50 51', breed: 'Kurbone' }, B, C]);
+      await autoShareChangedPets([1]);
+      expect(uploaded()).toEqual([1, 1]);
+    });
+
+    it('skips community and wild pets', async () => {
+      uploadAll();
+      h.community = ['hash-a'];
+      h.pets.set([A, { ...C, wild: true }]);
+      await autoShareChangedPets([1, 6]);
+      expect(uploadPetsMock).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when auto-share is off', async () => {
+      uploadAll();
+      h.settings.set({});
+      await autoShareChangedPets([1]);
+      expect(uploadPetsMock).not.toHaveBeenCalled();
+    });
+
+    it('never rejects', async () => {
+      uploadPetsMock.mockRejectedValue(new Error('boom'));
+      await expect(autoShareChangedPets([1])).resolves.toBeUndefined();
+    });
   });
 });
 

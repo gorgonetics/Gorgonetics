@@ -202,26 +202,28 @@ describe('shareService end-to-end via emulator', () => {
     expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(1);
   });
 
-  it('a rename-only local change is already-shared (identity is not correction-eligible)', async () => {
+  it('a rename-only local change appends a correction (name is correction-eligible)', async () => {
     const pet = await freshPet('C3');
     await uploadPet(pet, db);
+    expect((await uploadPet({ ...pet, name: 'RenamedLocally' }, db)).status).toBe('created');
+    expect((await getSharedPet(pet.content_hash, db))?.name).toBe('RenamedLocally');
+    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
+    // Re-sharing the renamed pet again is a no-op.
     expect((await uploadPet({ ...pet, name: 'RenamedLocally' }, db)).status).toBe('already-shared');
-    expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(1);
   });
 
-  it('a correction after a local rename passes the rules (identity pinned to first share)', async () => {
-    // The correction payload must carry the FIRST-share identity — sending
-    // the renamed local values would trip identityMatchesFirstShare and
-    // fail the whole re-share with permission-denied.
+  it('a correction with a rename and a breed passes the rules, identity still pinned', async () => {
     const pet = await freshPet('C4');
     await uploadPet(pet, db);
 
-    const corrected = { ...pet, name: 'RenamedLocally', intelligence: 99 };
+    const corrected = { ...pet, name: 'RenamedLocally', breed: 'Kurbone', breeder: 'Mallory', intelligence: 99 };
     expect((await uploadPet(corrected, db)).status).toBe('created');
 
     const fetched = await getSharedPet(pet.content_hash, db);
-    expect(fetched?.name).toBe(pet.name); // identity from the first share
-    expect(fetched?.attributes?.intelligence).toBe(99); // eligible field corrected
+    expect(fetched?.name).toBe('RenamedLocally');
+    expect(fetched?.breed).toBe('Kurbone');
+    expect(fetched?.breeder).toBe(pet.breeder); // identity from the first share
+    expect(fetched?.attributes?.intelligence).toBe(99);
     expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 });
@@ -468,7 +470,6 @@ describe('firestore.rules — add-only corrections', () => {
   // Every override below is individually valid per isValidPetMeta — the
   // rejection must come from identityMatchesFirstShare alone.
   it.each([
-    ['name', { name: 'Defaced' }],
     ['character', { character: 'Mallory' }],
     ['species', { species: 'Horse' }],
     ['gender', { gender: Gender.MALE }],
@@ -480,9 +481,12 @@ describe('firestore.rules — add-only corrections', () => {
     expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(1);
   });
 
-  it('accepts a correction that sets the breed (breed is correction-eligible)', async () => {
+  it('accepts a correction that sets the breed and name (both correction-eligible)', async () => {
     await batchWrite(VALID_DOC_ID);
-    await setDoc(doc(collection(db, META_COLLECTION)), correctionMeta(VALID_DOC_ID, { breed: 'Kurbone' }));
+    await setDoc(
+      doc(collection(db, META_COLLECTION)),
+      correctionMeta(VALID_DOC_ID, { breed: 'Kurbone', name: 'Renamed' }),
+    );
     expect((await getDocs(query(collection(db, META_COLLECTION)))).size).toBe(2);
   });
 });
