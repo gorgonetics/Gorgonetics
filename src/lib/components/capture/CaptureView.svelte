@@ -14,8 +14,10 @@
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import PageHeader from '#lib/components/shared/PageHeader.svelte';
 import PetActions from '#lib/components/shared/PetActions.svelte';
-import { assessWildPet } from '#lib/services/captureService.js';
+import { assessWildPet, projectWildAttributes } from '#lib/services/captureService.js';
 import { getAllAttributeNames, normalizeSpecies } from '#lib/services/configService.js';
+import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
+import { studyInputsKey } from '#lib/services/studyService.js';
 import { captureView } from '#lib/stores/capture.svelte.js';
 import { myPetsView, requestOpenPet } from '#lib/stores/mypets.svelte.js';
 import { appState, pets } from '#lib/stores/pets.js';
@@ -32,6 +34,7 @@ import {
 } from '#lib/utils/captureAdvice.js';
 import { parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
+import type { AttributeProjection } from '#lib/utils/projectedAttributes.js';
 import { benefitText } from '#lib/utils/qualityLens.js';
 import { capitalize, pluralise } from '#lib/utils/string.js';
 
@@ -84,6 +87,84 @@ const assessment = keyedResource(
       wanted,
     }),
 );
+
+/**
+ * The horse's attribute values as its genes project them. Its own resource:
+ * the study solve behind it can be slow on a session's first open, and the
+ * verdict must not wait for it.
+ */
+const projection = keyedResource(
+  () => {
+    if (!wild) return null;
+    void $pets;
+    void $publishedImpactsChanges;
+    return `${wild.id}|${wild.breed}|${studyInputsKey(wild.species)}`;
+  },
+  () => projectWildAttributes(wild as NonNullable<typeof wild>),
+);
+
+/** The best recorded value per attribute among the stabled horses of the species. */
+const stableBest = $derived.by(() => {
+  const best = new Map<string, { value: number; name: string }>();
+  if (!wild) return best;
+  for (const p of $pets) {
+    if (!p.stabled || p.wild || !p.attributes_measured || normalizeSpecies(p.species) !== species) continue;
+    const row = p as unknown as Record<string, unknown>;
+    for (const name of attributeNames) {
+      const value = row[name.toLowerCase()];
+      if (typeof value !== 'number') continue;
+      const seen = best.get(name.toLowerCase());
+      if (!seen || value > seen.value) best.set(name.toLowerCase(), { value, name: p.name });
+    }
+  }
+  return best;
+});
+
+/**
+ * What the projection says, in one cell. Unmeasured effects are at least one
+ * point each, so when they all go one way the value is a bound; a hidden
+ * locus could go either way, so it never yields one.
+ */
+function projectedText(p: AttributeProjection): string {
+  if (p.raw === null) return '—';
+  const clampText = (v: number) => String(Math.min(100, Math.max(0, v)));
+  if (p.hidden > 0 || (p.unknownPositive > 0 && p.unknownNegative > 0)) return `~${p.value}`;
+  if (p.unknownPositive > 0) return `≥ ${clampText(p.raw + p.unknownPositive)}`;
+  if (p.unknownNegative > 0) return `≤ ${clampText(p.raw - p.unknownNegative)}`;
+  return String(p.value);
+}
+
+/** The lowest the projection allows, or `null` when nothing bounds it from below. */
+function floorOf(p: AttributeProjection): number | null {
+  if (p.raw === null || p.hidden > 0 || p.unknownNegative > 0) return null;
+  return Math.min(100, Math.max(0, p.raw + p.unknownPositive));
+}
+
+/** Whether the horse is projected above every stabled horse's recorded value. */
+function beatsStable(p: AttributeProjection): boolean {
+  const floor = floorOf(p);
+  const best = stableBest.get(p.attribute);
+  return floor !== null && best !== undefined && floor > best.value;
+}
+
+function projectedTitle(p: AttributeProjection): string {
+  if (p.raw === null) return `No ${wild?.breed ?? ''} base is known for ${p.attribute} yet, so it cannot be projected.`;
+  const parts = [
+    p.base === 'reading'
+      ? `Base read off your ${wild?.breed} horses, with the effects they all share inside it`
+      : p.base === 'published'
+        ? 'Base from the published values'
+        : 'Exact base from your study',
+    `measured effects ${p.known >= 0 ? '+' : '−'}${Math.abs(p.known)}`,
+  ];
+  if (p.raw !== p.value) parts.push(`${p.raw} before the 0–100 range`);
+  if (p.unknownPositive > 0)
+    parts.push(`${pluralise(p.unknownPositive, 'positive effect')} not yet measured (+1 or more each)`);
+  if (p.unknownNegative > 0)
+    parts.push(`${pluralise(p.unknownNegative, 'negative effect')} not yet measured (−1 or more each)`);
+  if (p.hidden > 0) parts.push(`${pluralise(p.hidden, 'gene')} hidden at your genetics skill, left out`);
+  return parts.join('; ');
+}
 
 /** Breed-generic alleles first: they serve every breed you might target. */
 const genericFirst = (alleles: HuntAllele[]) => [
@@ -286,6 +367,55 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
           </p>
         {/if}
 
+        <div class="cv-projection" data-testid="capture-projection">
+          <h3 class="cv-heading">Projected attributes</h3>
+          {#if !wild.breed || wild.breed === 'Mixed'}
+            <p class="cv-muted">Set its breed to project its attributes: each breed has its own base and its own genes.</p>
+          {:else if projection.error}
+            <p class="cv-error" role="alert">Could not project its attributes: {projection.error}</p>
+          {:else if projection.loading || projection.value === undefined}
+            <p class="cv-muted">Projecting from the study…</p>
+          {:else if projection.value === null}
+            <p class="cv-muted">The study does not cover {wild.species.toLowerCase()} attributes, so they cannot be projected.</p>
+          {:else}
+            <table class="cv-proj-table" data-testid="capture-projection-table">
+              <thead>
+                <tr>
+                  <th>Attribute</th>
+                  <th class="num" title="Its breed's base plus every expressed effect whose size is measured">Projected</th>
+                  <th class="num" title="Expressed effects with no measured size yet, up / down, and genes hidden at your genetics skill">Unmeasured</th>
+                  <th class="num" title="The highest recorded value among your stabled horses">Best stabled</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each projection.value.attributes as p (p.attribute)}
+                  {@const best = stableBest.get(p.attribute)}
+                  <tr
+                    data-attribute={p.attribute}
+                    class:wanted={wanted.has(p.attribute)}
+                    class:beats={beatsStable(p)}
+                  >
+                    <td>{capitalize(p.attribute)}</td>
+                    <td class="num proj" title={projectedTitle(p)} data-testid="capture-projected">{projectedText(p)}</td>
+                    <td class="num unmeasured">
+                      {#if p.unknownPositive > 0}<span class="up">↑{p.unknownPositive}</span>{/if}
+                      {#if p.unknownNegative > 0}<span class="down">↓{p.unknownNegative}</span>{/if}
+                      {#if p.hidden > 0}<span class="hid">·{p.hidden}?</span>{/if}
+                    </td>
+                    <td class="num" title={best ? best.name : 'No stabled horse has this recorded'}>{best?.value ?? '—'}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+            <p class="cv-muted">
+              Base for its breed plus the measured effects of the genes it expresses. ≥ and ≤ count each unmeasured effect
+              as one point, the least it can be; ~ means unmeasured effects go both ways, or a hidden gene is left out.
+              Highlighted rows beat every stabled horse even at their lowest.{#if projection.value.studyFailed} The study
+              could not run, so only published bases are used.{/if}
+            </p>
+          {/if}
+        </div>
+
         <div class="cv-actions">
           <button type="button" class="btn btn-secondary" data-testid="capture-open" onclick={openGenome}>Open genome</button>
           <PetActions pet={wild} variant="button" />
@@ -392,4 +522,15 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
   .cv-hunt-list li { display: flex; align-items: center; gap: var(--space-xs); }
   .cv-pin { background: none; border: none; padding: 0; cursor: pointer; filter: grayscale(1); opacity: 0.35; }
   .cv-pin.active { filter: none; opacity: 1; }
+  .cv-projection { display: flex; flex-direction: column; gap: var(--space-xs); border-top: 1px solid var(--border-primary); padding-top: var(--space-sm); }
+  .cv-proj-table { border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; max-width: 480px; }
+  .cv-proj-table th { text-align: left; font-weight: 600; color: var(--text-secondary); padding: var(--space-3xs) var(--space-sm) var(--space-3xs) 0; border-bottom: 1px solid var(--border-primary); }
+  .cv-proj-table td { padding: var(--space-3xs) var(--space-sm) var(--space-3xs) 0; color: var(--text-secondary); }
+  .cv-proj-table .num { text-align: right; }
+  .cv-proj-table td.proj { color: var(--text-primary); font-weight: 600; cursor: help; }
+  .cv-proj-table tr.wanted td:first-child { color: var(--text-primary); font-weight: 600; }
+  .cv-proj-table tr.beats td { background: var(--bg-selected); }
+  .cv-proj-table .up { color: var(--success-text, var(--text-primary)); margin-left: var(--space-2xs); }
+  .cv-proj-table .down { color: var(--error-text, var(--text-primary)); margin-left: var(--space-2xs); }
+  .cv-proj-table .hid { color: var(--text-tertiary); margin-left: var(--space-2xs); }
 </style>

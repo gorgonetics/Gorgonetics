@@ -1254,6 +1254,8 @@ const magnitudeCache = new Map<string, MagnitudeEntry>();
  */
 interface RunEntry {
   key: string;
+  /** `stamp()` when the run started: its inputs apart from fresh uploads. */
+  stamp: string;
   value: Promise<StudyRun>;
 }
 
@@ -1272,9 +1274,23 @@ export function studyRunFor(species: string): Promise<StudyRun> {
     if (runCache.get(normalized) === entry) runCache.delete(normalized);
     throw error;
   });
-  entry = { key, value };
+  entry = { key, stamp: stamp(), value };
   runCache.set(normalized, entry);
   return value;
+}
+
+/**
+ * `studyRunFor`, but a run that only lacks fresh uploads still serves.
+ *
+ * For a caller that reads the baselines, not the corpus list: an upload
+ * only adds equations, as for the magnitude table, and a wild import adds
+ * none, since it has no readings. Without this, every wild horse the
+ * Capture tab shows would cost a full solve on the main thread.
+ */
+export function studyRunIgnoringUploads(species: string): Promise<StudyRun> {
+  const existing = runCache.get(normalizeSpecies(species));
+  if (existing && existing.stamp === stamp()) return existing.value;
+  return studyRunFor(species);
 }
 
 /** Drop the memoised run for a species, or all of them. */

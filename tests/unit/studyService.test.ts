@@ -31,6 +31,7 @@ import {
   studyCorpusStatus,
   studyInputsKey,
   studyRunFor,
+  studyRunIgnoringUploads,
   withdrawGeneConfirmation,
 } from '#lib/services/studyService.js';
 import { coverageOf, EMPTY_MAGNITUDES, hasMagnitudes, magnitudeOf } from '#lib/utils/attributePoints.js';
@@ -558,6 +559,15 @@ describe('studyRunFor', () => {
     const second = await studyRunFor('horse');
     expect(second).not.toBe(first);
     expect(second.corpus.subjects).toHaveLength(3);
+  });
+
+  it('keeps the run for a baselines reader across an upload, but not across an edit', async () => {
+    const petId = await seed();
+    const first = await studyRunFor('horse');
+    await upload(name('Kb', 40, 83, 'ToughA'), 'RRDR');
+    expect(await studyRunIgnoringUploads('horse')).toBe(first);
+    await petService.updatePet(petId, { stabled: false });
+    expect(await studyRunIgnoringUploads('horse')).not.toBe(first);
   });
 
   it('re-solves after an edit, an exclusion or a confirmation', async () => {

@@ -11,9 +11,16 @@
 
 import { magnitudesForBreed, rankBreedingPairs } from '#lib/services/breedingService.js';
 import { loadRarityLookup, populationForTier } from '#lib/services/frequencyService.js';
-import { attributeMagnitudesFor } from '#lib/services/studyService.js';
+import {
+  attributeMagnitudesFor,
+  isBreedScoped,
+  pinnedFromPublished,
+  STUDYABLE_SPECIES,
+  studyRunIgnoringUploads,
+} from '#lib/services/studyService.js';
 import { type BreedingPairResult, Gender, type Pet } from '#lib/types/index.js';
-import { type AttributeMagnitudes, EMPTY_MAGNITUDES, hasMagnitudes } from '#lib/utils/attributePoints.js';
+import { type AttributeMagnitudes, EMPTY_MAGNITUDES, hasMagnitudes, magnitudeOf } from '#lib/utils/attributePoints.js';
+import { type BaselineReading, buildEffectSlots, type EffectSlot } from '#lib/utils/attributeStudy.js';
 import {
   type BreedingComparison,
   type CaptureAdvice,
@@ -33,7 +40,8 @@ import {
 } from '#lib/utils/geneticQuality.js';
 import { neverSeenAlleles, withDeclaredEffect } from '#lib/utils/neverSeen.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
-import { normalizeSpecies } from './configService.js';
+import { type AttributeProjection, projectAttributes } from '#lib/utils/projectedAttributes.js';
+import { getAllAttributeNames, normalizeSpecies } from './configService.js';
 import { getGeneEffectsCached, getParsedGenesCached } from './geneService.js';
 import { lociBySex } from './geneticQualityService.js';
 
@@ -195,5 +203,63 @@ export async function assessWildPet(opts: AssessWildOptions): Promise<CaptureAss
       Gender,
       CaptureAdvice
     >,
+  };
+}
+
+export interface WildProjection {
+  /** One row per species attribute, in the species' order. */
+  attributes: AttributeProjection[];
+  /** The study could not be run, so only published bases were available. */
+  studyFailed: boolean;
+}
+
+/**
+ * The animal's attribute values as its genes project them: its breed's base
+ * plus every expressed effect the study (or the published values) has
+ * measured. `null` for a species the study does not cover, or an animal of
+ * no recorded breed, whose base and breed-locked genes are both unknown.
+ */
+export async function projectWildAttributes(pet: Pet): Promise<WildProjection | null> {
+  const species = normalizeSpecies(pet.species);
+  if (!STUDYABLE_SPECIES.includes(species)) return null;
+  const breedScoped = isBreedScoped(species);
+  const breed = pet.breed ?? '';
+  if (breedScoped && (!breed || breed === 'Mixed')) return null;
+  const [loci, effects, magnitudes, pinned, run] = await Promise.all([
+    loadAllPetLoci([pet.id]),
+    getGeneEffectsCached(species),
+    attributeMagnitudesFor(species).catch(() => EMPTY_MAGNITUDES),
+    pinnedFromPublished(species).catch(() => undefined),
+    studyRunIgnoringUploads(species).catch((error: unknown) => {
+      console.warn('projectWildAttributes: study failed, using published bases only', error);
+      return null;
+    }),
+  ]);
+  const readings = new Map<string, BaselineReading>();
+  for (const study of run?.studies ?? []) {
+    const reading = study.baselines.readings.find((r) => r.breed === breed);
+    if (reading) readings.set(study.attribute, reading);
+  }
+  // The scoring table holds a swing as its gap on whichever side is positive
+  // (`buildAttributeMagnitudes`), so the gap is the difference of the two.
+  const sizeOf = (slot: EffectSlot): number | undefined => {
+    if (!slot.swing) return magnitudeOf(magnitudes, slot.gene, slot.expression);
+    const recessive = magnitudeOf(magnitudes, slot.gene, 'recessive');
+    const dominant = magnitudeOf(magnitudes, slot.gene, 'dominant');
+    if (recessive === undefined && dominant === undefined) return undefined;
+    return (recessive ?? 0) - (dominant ?? 0);
+  };
+  return {
+    attributes: projectAttributes({
+      genes: loci.get(pet.id) ?? new Map(),
+      slots: buildEffectSlots(effects?.effects ?? {}),
+      pool: breedScoped ? breed : '',
+      group: breed,
+      sizeOf,
+      readings,
+      publishedBases: pinned?.bases,
+      attributes: getAllAttributeNames(species).map((a) => a.toLowerCase()),
+    }),
+    studyFailed: run === null,
   };
 }
