@@ -68,7 +68,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-sql": "^2.7.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "firebase": "^13.5.0",
+    "firebase": "^13.5.1",
     "jszip": "^3.10.2"
   },
   "keywords": [
