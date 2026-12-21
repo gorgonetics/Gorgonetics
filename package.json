@@ -48,7 +48,7 @@
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/svelte": "^5.4.2",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "@vitest/ui": "^4.1.10",
     "firebase-admin": "^14.5.1",
     "firebase-tools": "^15.34.1",
