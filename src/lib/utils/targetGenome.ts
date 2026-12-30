@@ -73,15 +73,29 @@ export function genesInScope(genes: GeneTable, breed: string | null = null): str
 /** Points assumed for a declared effect the study has not measured. */
 export const UNMEASURED_EFFECT_POINTS = 1;
 
-/** One version's effect in signed points, or null when it has none. */
-function effectOf(gene: ParsedGeneRecord, id: string, version: Allele, magnitudes: AttributeMagnitudes) {
+export interface VersionEffect {
+  /** Lowercased attribute name. */
+  attribute: string;
+  /** Signed points; the declared sign times `UNMEASURED_EFFECT_POINTS` when not measured. */
+  points: number;
+  measured: boolean;
+}
+
+/** What one version of a gene does to an attribute, or null when it does nothing. */
+export function versionEffect(
+  gene: ParsedGeneRecord,
+  id: string,
+  version: Allele,
+  magnitudes: AttributeMagnitudes,
+): VersionEffect | null {
   const dominant = version === GeneType.DOMINANT;
   const attribute = dominant ? gene.dominantAttribute : gene.recessiveAttribute;
   const sign = dominant ? gene.dominantSign : gene.recessiveSign;
   if (!attribute || !sign) return null;
   const expression: Expression = dominant ? 'dominant' : 'recessive';
+  const size = magnitudeOf(magnitudes, id, expression);
   const assumed = sign === '+' ? UNMEASURED_EFFECT_POINTS : -UNMEASURED_EFFECT_POINTS;
-  return { attribute, points: magnitudeOf(magnitudes, id, expression) ?? assumed };
+  return { attribute, points: size ?? assumed, measured: size !== undefined };
 }
 
 /**
@@ -100,8 +114,8 @@ export function targetGains(
 ): Map<string, number> {
   const other = target === GeneType.DOMINANT ? GeneType.RECESSIVE : GeneType.DOMINANT;
   const gains = new Map<string, number>();
-  const wanted = effectOf(gene, id, target, magnitudes);
-  const avoided = effectOf(gene, id, other, magnitudes);
+  const wanted = versionEffect(gene, id, target, magnitudes);
+  const avoided = versionEffect(gene, id, other, magnitudes);
   if (wanted) gains.set(wanted.attribute, wanted.points);
   if (avoided) gains.set(avoided.attribute, (gains.get(avoided.attribute) ?? 0) - avoided.points);
   return gains;

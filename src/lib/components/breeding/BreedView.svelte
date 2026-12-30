@@ -10,6 +10,7 @@
 import { onDestroy } from 'svelte';
 import BreedingPairTable from '#lib/components/breeding/BreedingPairTable.svelte';
 import BreedingPoolPanel from '#lib/components/breeding/BreedingPoolPanel.svelte';
+import TargetView from '#lib/components/breeding/TargetView.svelte';
 import TrioView from '#lib/components/breeding/TrioView.svelte';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
@@ -209,6 +210,8 @@ let prevKey: string | undefined;
 let prevSpecies: string | undefined;
 
 $effect(() => {
+  // The target editor needs no ranking; going back to the pairs re-runs this.
+  if (breedingView.mode !== 'pairs') return;
   // Re-rank when the species, its candidate set, or the offspring breed
   // actually changes — NOT on every `$pets` emission. A sequence guard
   // discards stale async results.
@@ -393,7 +396,20 @@ onDestroy(() => {
         {/each}
       </div>
 
-      {#if breedsForSpecies}
+      <div class="seg bv-species" role="group" aria-label="Breeding view" data-testid="breed-mode">
+        {#each [['pairs', 'Pairs'], ['target', 'Target']] as const as [mode, label] (mode)}
+          <button
+            type="button"
+            class="seg-btn species-btn"
+            class:active={breedingView.mode === mode}
+            aria-pressed={breedingView.mode === mode}
+            data-mode={mode}
+            onclick={() => { breedingView.mode = mode; }}
+          >{label}</button>
+        {/each}
+      </div>
+
+      {#if breedsForSpecies && breedingView.mode === 'pairs'}
         <div data-testid="breed-offspring">
           <BreedSelector
             value={breedingView.offspringBreed}
@@ -404,7 +420,7 @@ onDestroy(() => {
         </div>
       {/if}
 
-      {#if pool.length > 0}
+      {#if pool.length > 0 && breedingView.mode === 'pairs'}
         <div class="tb-objective" data-testid="breed-objective">
           <label class="plan-label" for="breed-objective-select">Breed for</label>
           <select
@@ -443,6 +459,9 @@ onDestroy(() => {
     {/snippet}
   </PageHeader>
 
+  {#if breedingView.mode === 'target'}
+    <TargetView {species} />
+  {:else}
   {#if pool.length > 0}
     <div class="bv-pool">
       <BreedingPoolPanel
@@ -535,6 +554,7 @@ onDestroy(() => {
       />
     {/if}
   </div>
+  {/if}
 </div>
 
 {#if breedingView.selectedPair}
