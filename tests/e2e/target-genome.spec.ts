@@ -212,3 +212,64 @@ test.describe('Target genome editor', () => {
     });
   }
 });
+
+test.describe('Pair progress', () => {
+  const states = (page: Page, state: string) => page.locator(`[data-testid="progress-grid"] [data-state="${state}"]`);
+
+  test('shows where the stabled pair stands on each target gene', async ({ page }) => {
+    await openTargets(page);
+    await createTarget(page);
+    await page.locator('[data-view="progress"]').click();
+    await expect(page.getByTestId('progress-advice')).toContainText('no genes yet');
+
+    await page.locator('[data-view="edit"]').click();
+    await page.getByTestId('target-start').selectOption('best');
+    await page.locator('[data-view="progress"]').click();
+    await expect(page.getByTestId('progress-sire').locator('option:checked')).toHaveText('Sample Horse');
+    await expect(page.getByTestId('progress-dam').locator('option:checked')).toHaveText('Roach');
+    await expect(page.getByTestId('progress-advice')).toContainText(/^Collect first: \d+ target genes are in neither/);
+
+    // Every target gene is in one state, and the legend counts them.
+    const counts = [];
+    for (const state of ['done', 'both-can-pass', 'one-can-pass', 'in-stable', 'nobody', 'unknown']) {
+      counts.push(await states(page, state).count());
+    }
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(178);
+    await expect(page.getByTestId('progress-legend')).toContainText(`${counts[0]} both breed true`);
+
+    // The mark tells the state without its colour; points replace it on unfinished genes.
+    const open = states(page, 'both-can-pass').first();
+    await expect(open).toHaveText('2');
+    await page.getByTestId('progress-points').check();
+    await expect(states(page, 'done').first()).toHaveText('✓');
+    await open.click();
+    await expect(page.getByTestId('progress-gene')).toContainText('Both can pass it');
+    await expect(page.getByTestId('progress-gene')).toContainText('Roach');
+
+    await expect(page.getByTestId('progress-breed-next').locator('li').first()).toBeVisible();
+    await expect(page.getByTestId('progress-bring-in')).toContainText('no stabled pet has it');
+    await expect(page.getByTestId('progress-chromosomes').locator('tbody tr')).toHaveCount(7);
+    await expect(page.getByTestId('progress-ranking').locator('tbody tr')).toHaveCount(1);
+  });
+
+  test('says what is missing when a species has no pair', async ({ page }) => {
+    await openTargets(page, 'beewasp');
+    await createTarget(page, 'Bees');
+    await page.locator('[data-view="progress"]').click();
+    await expect(page.getByTestId('pair-progress')).toContainText('You have 0 males and 1 female');
+  });
+
+  for (const width of [1200, 1400]) {
+    test(`fits at ${width}px without sideways scrolling`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await openTargets(page);
+      await createTarget(page);
+      await page.getByTestId('target-scope').selectOption('Kurbone');
+      await page.locator('[data-view="progress"]').click();
+      for (const id of ['progress-grid', 'pair-progress']) {
+        const overflow = await page.getByTestId(id).evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(overflow, id).toBeLessThanOrEqual(0);
+      }
+    });
+  }
+});

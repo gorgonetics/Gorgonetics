@@ -1,34 +1,53 @@
+<script module lang="ts">
+export interface TargetCell {
+  /** Classes, `gene-cell` among them, or null for the dashed empty cell. */
+  cls: string | null;
+  /** Read out and shown as the tooltip. */
+  label: string;
+  /** Short text drawn in the cell. */
+  mark?: string;
+  /** Data attributes of the cell. */
+  data?: Record<`data-${string}`, string>;
+}
+</script>
+
 <script lang="ts">
 /**
- * A target genome as a clickable genome view (#674). The rows, cell sizes and
- * cell colours are the genome view's own: a set gene is drawn as a pet that
- * breeds true for that version, and "any" is a dashed empty cell.
+ * The genes of a target genome in the layout of the genome view (#674): its
+ * rows, cell sizes and keyboard. The caller says how each gene looks. A gene
+ * with no look of its own is a dashed empty cell.
  */
 import '#lib/components/gene/geneCell.css';
-import type { GeneCell } from '#lib/utils/geneGridCells.js';
 import { computeGeneCellSize } from '#lib/utils/geneGridCells.js';
-import type { Allele } from '#lib/utils/geneticQuality.js';
 import { buildGenomeMapGrid } from '#lib/utils/genomeMapGrid.js';
 import { handleGridNavigation } from '#lib/utils/keyboard.js';
-import type { Targets } from '#lib/utils/targetGenome.js';
 
 interface Props {
   /** Every gene in scope. */
   geneIds: readonly string[];
-  targets: Targets;
-  /** Builds the genome view's cell for a gene set to a version. */
-  makeCell: (gene: { id: string; type: Allele }) => GeneCell;
+  cellOf: (gene: string) => TargetCell;
   /** Genes to fade, or null to fade none. */
-  faded: ReadonlySet<string> | null;
+  faded?: ReadonlySet<string> | null;
   selected: string | null;
-  /** Whether a click on a chromosome clears it, rather than sets its best genes. */
-  rowIsBest: (genes: readonly string[]) => boolean;
-  onStep: (gene: string) => void;
+  /** A click, Enter or Space on a gene. */
+  onActivate: (gene: string) => void;
+  /** A gene got the focus. */
   onSelect: (gene: string) => void;
-  onRow: (genes: readonly string[]) => void;
+  /** Makes the chromosome numbers buttons. */
+  rowAction?: { label: (genes: readonly string[]) => string; run: (genes: readonly string[]) => void };
+  testid?: string;
 }
 
-const { geneIds, targets, makeCell, faded, selected, rowIsBest, onStep, onSelect, onRow }: Props = $props();
+const {
+  geneIds,
+  cellOf,
+  faded = null,
+  selected,
+  onActivate,
+  onSelect,
+  rowAction,
+  testid = 'target-grid',
+}: Props = $props();
 
 let containerEl = $state<HTMLElement | null>(null);
 let containerWidth = $state(0);
@@ -49,11 +68,6 @@ const rows = $derived(
 );
 /** The one cell in the tab order; arrow keys move it. */
 const tabStop = $derived(selected && geneIds.includes(selected) ? selected : (rows[0]?.genes[0] ?? null));
-
-function describe(id: string, version: Allele | undefined, cell: GeneCell | null): string {
-  if (!version || !cell) return `${id}: any`;
-  return `${id}: ${version === 'D' ? 'dominant' : 'recessive'}, ${cell.effect}`;
-}
 
 $effect(() => {
   const el = containerEl;
@@ -76,7 +90,7 @@ $effect(() => {
     if (!cell) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      onStep(cell.dataset.geneId ?? '');
+      onActivate(cell.dataset.geneId ?? '');
       return;
     }
     const cells = Array.from(el.querySelectorAll<HTMLElement>('.gene-cell[data-gene-id]'));
@@ -90,7 +104,7 @@ $effect(() => {
 
 <div
   class="gene-grid-container"
-  data-testid="target-grid"
+  data-testid={testid}
   bind:this={containerEl}
   style="--cell-size: {cellSize}px"
 >
@@ -107,38 +121,36 @@ $effect(() => {
     </thead>
     <tbody class="gene-rows">
       {#each rows as row (row.chromosome)}
-        {@const action = rowIsBest(row.genes) ? 'Clear' : 'Set the best genes of'}
         <tr class="chromosome-row" data-chromosome={row.chromosome}>
           <td class="chromosome-label">
-            <button
-              type="button"
-              class="row-btn"
-              title="{action} chromosome {row.chromosome}"
-              aria-label="{action} chromosome {row.chromosome}"
-              onclick={() => onRow(row.genes)}
-            >{row.chromosome}</button>
+            {#if rowAction}
+              {@const action = `${rowAction.label(row.genes)} chromosome ${row.chromosome}`}
+              <button type="button" class="row-btn" title={action} aria-label={action} onclick={() => rowAction.run(row.genes)}
+              >{row.chromosome}</button>
+            {:else}
+              <span class="row-name">{row.chromosome}</span>
+            {/if}
           </td>
           {#each grid.sortedBlocks as block, bi (block)}
             {#each blockIndices[bi] as i (i)}
               {@const id = row.cells[bi]?.[i] ?? null}
               <td class="gene-cell-container" class:block-start={i === 0}>
                 {#if id}
-                  {@const version = targets.get(id)}
-                  {@const cell = version ? makeCell({ id, type: version }) : null}
+                  {@const cell = cellOf(id)}
                   <!-- svelte-ignore a11y_click_events_have_key_events -->
                   <div
-                    class={cell ? cell.attributeCls : 'gene-cell target-any'}
+                    {...cell.data}
+                    class={cell.cls ?? 'gene-cell target-any'}
                     class:target-faded={faded?.has(id)}
                     class:target-selected={selected === id}
                     data-gene-id={id}
-                    data-target={version ?? 'any'}
                     role="button"
                     tabindex={tabStop === id ? 0 : -1}
-                    aria-label={describe(id, version, cell)}
-                    title={describe(id, version, cell)}
-                    onclick={() => onStep(id)}
+                    aria-label={cell.label}
+                    title={cell.label}
+                    onclick={() => onActivate(id)}
                     onfocus={() => onSelect(id)}
-                  ></div>
+                  >{cell.mark ?? ''}</div>
                 {/if}
               </td>
             {/each}
@@ -194,6 +206,11 @@ $effect(() => {
     font-weight: 600;
     line-height: var(--cell-size, 16px);
     cursor: pointer;
+  }
+
+  .row-name {
+    color: var(--text-secondary);
+    font-weight: 600;
   }
 
   .row-btn:hover {

@@ -4,7 +4,8 @@
  * clicking them in the genome view. The Target side of the Breed destination.
  */
 import { tick } from 'svelte';
-import TargetGrid from '#lib/components/breeding/TargetGrid.svelte';
+import PairProgress from '#lib/components/breeding/PairProgress.svelte';
+import TargetGrid, { type TargetCell } from '#lib/components/breeding/TargetGrid.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import GeneFilterPills from '#lib/components/shared/GeneFilterPills.svelte';
 import StatusPane from '#lib/components/shared/StatusPane.svelte';
@@ -12,6 +13,7 @@ import { getAllAttributes, normalizeSpecies } from '#lib/services/configService.
 import { getGeneEffectsCached, getParsedGenesCached, isHorseBreedFiltered } from '#lib/services/geneService.js';
 import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { attributeMagnitudesFor, loadGeneImpact, studyInputsKey } from '#lib/services/studyService.js';
+import { breedingView } from '#lib/stores/breeding.svelte.js';
 import { pets } from '#lib/stores/pets.js';
 import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { EMPTY_MAGNITUDES } from '#lib/utils/attributePoints.js';
@@ -95,6 +97,18 @@ const cellBuilder = $derived(
   }),
 );
 
+/** A set gene looks like a pet that breeds true for that version. */
+function cellOf(id: string): TargetCell {
+  const version = target?.genes.get(id);
+  if (!version) return { cls: null, label: `${id}: any`, data: { 'data-target': 'any' } };
+  const cell = cellBuilder.makeCell({ id, type: version });
+  return {
+    cls: cell.attributeCls,
+    label: `${id}: ${version === 'D' ? 'dominant' : 'recessive'}, ${cell.effect}`,
+    data: { 'data-target': version },
+  };
+}
+
 // --- Attribute filter ---
 
 let attributeFilter = $state<string | null>(null);
@@ -111,6 +125,8 @@ const faded = $derived(
 );
 
 // --- Edits ---
+
+const editing = $derived(breedingView.targetView === 'edit');
 
 let selected = $state<string | null>(null);
 const selectedGene = $derived(selected && scope.includes(selected) ? selected : null);
@@ -161,7 +177,7 @@ async function startFrom(choice: string): Promise<void> {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
+  if (!editing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
   if ((event.target as HTMLElement).closest('input, textarea, [role="alertdialog"]')) return;
   event.preventDefault();
   if (event.shiftKey) targetEditor.redo();
@@ -190,6 +206,7 @@ function finishRename(save: boolean): void {
 }
 
 async function createTarget(): Promise<void> {
+  breedingView.targetView = 'edit';
   await targetEditor.create();
   await startRename();
 }
@@ -262,8 +279,20 @@ function effectNote(impact: SlotImpact): string {
     />
   {:else}
     <div class="tv-bar">
+      <div class="seg" role="group" aria-label="Target view" data-testid="target-mode">
+        {#each [['edit', 'Edit target'], ['progress', 'Pair progress']] as const as [view, label] (view)}
+          <button
+            type="button"
+            class="seg-btn"
+            class:active={breedingView.targetView === view}
+            aria-pressed={breedingView.targetView === view}
+            data-view={view}
+            onclick={() => { breedingView.targetView = view; }}
+          >{label}</button>
+        {/each}
+      </div>
       <div class="tv-group">
-        {#if renaming}
+        {#if renaming && editing}
           <input
             class="tv-input"
             data-testid="target-name-input"
@@ -289,6 +318,7 @@ function effectNote(impact: SlotImpact): string {
             {/each}
           </select>
         {/if}
+        {#if editing}
         <button type="button" class="tv-btn" data-testid="target-new" onclick={createTarget}>New</button>
         <button type="button" class="tv-btn" data-testid="target-rename" onclick={startRename}>Rename</button>
         <button
@@ -299,9 +329,10 @@ function effectNote(impact: SlotImpact): string {
           onclick={() => targetEditor.activate(target.id)}
         >{target.active ? 'Active' : 'Set active'}</button>
         <button type="button" class="tv-btn" data-testid="target-delete" onclick={() => { confirmingDelete = true; }}>Delete</button>
+        {/if}
       </div>
 
-      {#if breeds.length > 0}
+      {#if editing && breeds.length > 0}
         <label class="tv-group">
           <span class="tv-label">Genes</span>
           <select
@@ -318,6 +349,7 @@ function effectNote(impact: SlotImpact): string {
         </label>
       {/if}
 
+      {#if editing}
       <div class="tv-group">
         <select
           class="tv-select"
@@ -356,7 +388,19 @@ function effectNote(impact: SlotImpact): string {
           onclick={() => targetEditor.redo()}
         >Redo</button>
       </div>
+      {/if}
     </div>
+    {#if !editing}
+      <PairProgress
+        {species}
+        {genes}
+        {scope}
+        targets={target.genes}
+        magnitudes={scoring}
+        attributes={Object.keys(attributes)}
+        pets={stabledPets}
+      />
+    {:else}
     {#if startError}<div class="banner banner-error tv-banner" role="alert">{startError}</div>{/if}
 
     <GeneFilterPills
@@ -383,14 +427,15 @@ function effectNote(impact: SlotImpact): string {
     <div class="tv-main">
       <TargetGrid
         geneIds={scope}
-        targets={target.genes}
-        makeCell={cellBuilder.makeCell}
+        {cellOf}
         {faded}
         selected={selectedGene}
-        rowIsBest={(row) => isRowBest(target.genes, row, best)}
-        onStep={step}
+        onActivate={step}
         onSelect={(gene) => { selected = gene; }}
-        onRow={setRow}
+        rowAction={{
+          label: (row) => (isRowBest(target.genes, row, best) ? 'Clear' : 'Set the best genes of'),
+          run: setRow,
+        }}
       />
 
       <aside class="tv-side">
@@ -485,6 +530,8 @@ function effectNote(impact: SlotImpact): string {
         </section>
       </aside>
     </div>
+
+    {/if}
 
     {#if confirmingDelete}
       <div
