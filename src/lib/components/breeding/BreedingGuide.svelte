@@ -1,0 +1,555 @@
+<script lang="ts">
+/**
+ * What to breed next to get closer to the target genome (#674): a main line,
+ * and new genes brought into it one at a time. Shows the pairs to breed now,
+ * the genes to bring in, what each stabled pet is for, and whether to keep a
+ * foal. A pair opens in detail.
+ */
+import PairProgress from '#lib/components/breeding/PairProgress.svelte';
+import EmptyState from '#lib/components/shared/EmptyState.svelte';
+import StatusPane from '#lib/components/shared/StatusPane.svelte';
+import { getAllAttributes } from '#lib/services/configService.js';
+import type { ParsedGeneRecord } from '#lib/services/geneService.js';
+import { localPetsRevision } from '#lib/services/petService.js';
+import { breedingView } from '#lib/stores/breeding.svelte.js';
+import { Gender, type Pet } from '#lib/types/index.js';
+import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
+import {
+  averageFixed,
+  buildGuide,
+  type Cross,
+  fixedCount,
+  foalAdvice,
+  type GuideGene,
+  type GuidePet,
+  guideGenes,
+  guidePet,
+  MAX_PARALLEL_PAIRS,
+  type Member,
+  type Phase,
+  pickLine,
+  type Role,
+  recoveryCost,
+} from '#lib/utils/breedingGuide.js';
+import { effectText, lowerValues, percent, rounded, targetEffect } from '#lib/utils/foalOutlook.js';
+import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
+import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
+import { capitalize, pluralise } from '#lib/utils/string.js';
+import { geneWorth, type Targets } from '#lib/utils/targetGenome.js';
+
+interface Props {
+  species: string;
+  targetName: string;
+  genes: Readonly<Record<string, ParsedGeneRecord>>;
+  /** Genes shown in the grid of a pair. */
+  scope: readonly string[];
+  targets: Targets;
+  /** A scoring table, as for `geneWorth`. */
+  magnitudes: AttributeMagnitudes;
+  /** The effect sizes are still being read, so nothing can be ordered yet. */
+  sizesLoading: boolean;
+  /** The stabled pets of the species. */
+  pets: readonly Pet[];
+}
+
+const { species, targetName, genes, scope, targets, magnitudes, sizesLoading, pets }: Props = $props();
+
+/** Rows drawn before "Show all". */
+const ROWS = 10;
+const foalWord = $derived(species === 'horse' ? 'foal' : 'offspring');
+const aFoal = $derived(species === 'horse' ? 'a foal' : 'an offspring');
+const aFoalCap = $derived(capitalize(aFoal));
+const foals = $derived(species === 'horse' ? 'foals' : 'offspring');
+const attributes = $derived(getAllAttributes(species));
+
+const lociRes = keyedResource(
+  () => (pets.length > 0 ? `${localPetsRevision()}|${pets.map((p) => p.id).join(',')}` : null),
+  (key) => loadAllPetLoci(key.split('|')[1].split(',').map(Number)),
+);
+const lociById = $derived<ReadonlyMap<number, PetLoci>>(lociRes.value ?? new Map());
+const petById = $derived(new Map(pets.map((p) => [p.id, p])));
+const nameOf = (id: number | undefined) => petById.get(id ?? -1)?.name ?? '';
+
+/** Pets that can take part: a known gender and a saved genome, and not benched. */
+const usable = $derived(
+  pets.filter(
+    (p) =>
+      lociById.has(p.id) &&
+      (p.gender === Gender.MALE || p.gender === Gender.FEMALE) &&
+      !breedingView.benchedIds.has(p.id),
+  ),
+);
+const benched = $derived(pets.filter((p) => breedingView.benchedIds.has(p.id)).length);
+const noGender = $derived(pets.filter((p) => p.gender !== Gender.MALE && p.gender !== Gender.FEMALE).length);
+
+// A gene the table no longer has cannot be weighed or shown.
+const wanted = $derived(new Map([...targets].filter(([gene]) => genes[gene])));
+
+const options = $derived({
+  picked: breedingView.guideLine[species],
+  first: breedingView.guideFirst[species],
+  slots: breedingView.parallelPairs,
+});
+const animals = (list: readonly GuideGene[]): GuidePet[] =>
+  usable.map((p) => guidePet(p.id, p.gender === Gender.MALE, lociById.get(p.id) ?? new Map(), list));
+/** Genes by worth. The line's attributes set which points are past 100 and count for less. */
+const list = $derived.by(() => {
+  const weigh = (values: Record<string, number>) =>
+    guideGenes(wanted, (gene, target) => geneWorth(genes[gene], gene, target, values, magnitudes));
+  const plain = weigh({});
+  const line = pickLine(plain, animals(plain), options.picked);
+  const parents = [line.sire, line.dam].map((p) => petById.get(p?.id ?? -1)).filter((p): p is Pet => p !== undefined);
+  return parents.length > 0 ? weigh(lowerValues(Object.keys(attributes), parents)) : plain;
+});
+const stable = $derived(animals(list));
+const guide = $derived(buildGuide(list, stable, options));
+const line = $derived(guide.line);
+/** Pets that every other cross needs one of: they have all kept genes. */
+const full = $derived(guide.members.filter((m) => m.role === 'line' || m.role === 'spare'));
+const inOthers = $derived(guide.news.length);
+
+const ROLES: [Role, string][] = [
+  ['line', 'Main line'],
+  ['spare', 'Spare for the line'],
+  ['ready', 'Ready to fix'],
+  ['carrier', 'Carrier, recovering'],
+  ['donor', 'Donor'],
+  ['none', 'Nothing new'],
+];
+const ROLE_NAME = Object.fromEntries(ROLES) as Record<Role, string>;
+const overview = $derived(
+  [...guide.members].sort(
+    (a, b) =>
+      ROLES.findIndex(([r]) => r === a.role) - ROLES.findIndex(([r]) => r === b.role) ||
+      recoveryCost(a) - recoveryCost(b),
+  ),
+);
+
+const PHASE_NAME: Record<Phase, string> = {
+  fix: 'Fix',
+  recover: 'Recover',
+  spread: 'Second carrier',
+  bring: 'Bring in',
+  partner: 'Build a partner',
+  line: 'Main line',
+};
+
+let opened = $state<Record<string, boolean>>({});
+let detail = $state<Cross | null>(null);
+/** The open pair, unless one of its animals has left the stable. */
+const shownPair = $derived(
+  detail && lociById.has(detail.sire.pet.id) && lociById.has(detail.dam.pet.id) ? detail : null,
+);
+
+let checkId = $state<number | null>(null);
+const checked = $derived(stable.find((p) => p.id === checkId) ?? null);
+const advice = $derived(checked ? foalAdvice(list, checked, stable, options) : null);
+
+function setLine(side: 'sire' | 'dam', value: string): void {
+  breedingView.guideLine[species] = { ...breedingView.guideLine[species], [side]: Number(value) || undefined };
+}
+function toggleFirst(gene: string): void {
+  const now = breedingView.guideFirst[species] ?? [];
+  breedingView.guideFirst[species] = now.includes(gene) ? now.filter((g) => g !== gene) : [...now, gene];
+}
+const isFirst = (gene: string) => breedingView.guideFirst[species]?.includes(gene) ?? false;
+
+const effect = (g: GuideGene) =>
+  effectText(
+    targetEffect(genes[g.gene], g.gene, g.target, magnitudes),
+    (key) => attributes[key]?.name ?? capitalize(key),
+  );
+const id = (i: number) => list[i].gene;
+const ids = (indexes: readonly number[]) => indexes.map(id).join(', ');
+const name = (m: Member | null | undefined) => nameOf(m?.pet.id);
+const gender = (m: Member) => (m.pet.male ? 'male' : 'female');
+const share = (count: number) => `${(100 * count) / Math.max(1, list.length)}%`;
+const genesText = (n: number) => pluralise(n, 'gene');
+const every = (chance: number) => (chance === 1 ? `Every ${foalWord}` : `${percent(chance)} of ${foals}`);
+
+/** "chromosome 1: 4, chromosome 2: 1". */
+function byChromosome(indexes: readonly number[]): string {
+  const counts = new Map<string, number>();
+  for (const i of indexes) counts.set(id(i).slice(0, 2), (counts.get(id(i).slice(0, 2)) ?? 0) + 1);
+  return [...counts].map(([chromosome, n]) => `chromosome ${Number(chromosome)}: ${n}`).join(', ');
+}
+
+/** What a cross is for, and which foal to keep, in numbers. */
+function explain(c: Cross): { why: string; keep: string } {
+  const w = c.worker;
+  const gene = c.gene === null ? '' : id(c.gene);
+  const what = c.gene === null ? '' : `${gene} (${effect(list[c.gene])})`;
+  const kept = line.kept.length;
+  if (c.phase === 'fix') {
+    return {
+      why: `Both have ${what} and all ${kept} kept genes. ${every(c.chance)} get two copies of ${gene}, and all keep the rest.`,
+      keep: `${aFoal} with two copies of ${gene}. It takes the place of the line animal of its gender.`,
+    };
+  }
+  if (c.phase === 'line') {
+    const [a, b] = [c.sire.pet, c.dam.pet];
+    return {
+      why:
+        `Every ${foalWord} has all ${kept} kept genes in two copies, so each one is a spare for the line, and spares let you bring in more genes at the same time.` +
+        (line.open.length > 0
+          ? ` The line has ${line.open.length} more target genes that are not fixed in both. An average ${foalWord} has ${rounded(averageFixed(a, b))} genes fixed, against ${fixedCount(a)} in ${name(c.sire)} and ${fixedCount(b)} in ${name(c.dam)}.`
+          : ''),
+      keep: `the ${foals} with the most fixed genes, first of the gender you have fewer spares of.`,
+    };
+  }
+  if (!w) return { why: '', keep: '' };
+  if (c.phase === 'partner') {
+    return {
+      why: `Your line has no ${gender(w)} yet. ${name(w)} is the closest, with ${genesText(w.one.length + w.none.length)} to recover.`,
+      keep: `a ${gender(w)} ${foalWord} with more kept genes in two copies than ${name(w)}.`,
+    };
+  }
+  const others = w.news.filter((i) => i !== c.gene);
+  const also =
+    others.length > 0
+      ? ` ${name(w)} also has ${ids(others)}: each is a chance on its own, so do not wait for all of them.`
+      : '';
+  if (c.phase === 'bring') {
+    return {
+      why: `${name(w)} has ${what}, which your line lacks. Every ${foalWord} drops to one copy at ${genesText(w.none.length)} you keep (${byChromosome(w.none)}). That is on purpose: the next phase gets them back. An average ${foalWord} has ${rounded(recoveryCost(w))} to recover.${also}`,
+      keep:
+        c.chance === 1
+          ? `the ${foalWord} with the fewest genes to recover. Every ${foalWord} has ${gene}.`
+          : `${aFoal} that has ${gene}: ${percent(c.chance)} of ${foals} do.`,
+    };
+  }
+  if (c.phase === 'spread') {
+    return {
+      why: `${name(w)} has ${what} and all ${kept} kept genes back. To fix ${gene} you also need a ${w.pet.male ? 'female' : 'male'} that has it. ${every(c.chance)} carry it, and all have the kept genes.${also}`,
+      keep: `a ${w.pet.male ? 'female' : 'male'} ${foalWord} that has ${gene}.`,
+    };
+  }
+  const n = w.one.length;
+  return {
+    why: `${name(w)} has ${what} and still has ${genesText(n)} to recover (${byChromosome(w.one)}). ${aFoalCap} gets each one back with a 50% chance, so about ${rounded(n / 2)} of ${n}.${also}`,
+    keep: `${aFoal} that still has ${gene}${c.chance < 1 ? ` (${percent(c.chance)} of ${foals})` : ''} and has fewer than ${n} to recover.`,
+  };
+}
+
+/** The verdict on a foal, and the reason. */
+const verdict = $derived.by((): [string, string] | null => {
+  if (!advice) return null;
+  const { member: m, other, genes: about } = advice;
+  const left = m.one.length + m.none.length;
+  const beside = other ? `${name(other)} has ${other.one.length + other.none.length}` : '';
+  switch (advice.verdict) {
+    case 'first':
+      return ['Keep', `it is your only usable ${gender(m)}.`];
+    case 'replaces':
+      return [
+        'Keep',
+        `it is a better line animal than ${name(other)}. It has every kept gene, and ${fixedCount(m.pet)} target genes fixed against ${other ? fixedCount(other.pet) : 0}.`,
+      ];
+    case 'ready':
+      return [
+        'Keep',
+        `it has ${ids(about)} and every kept gene. It is ready to fix ${about.length === 1 ? 'it' : 'them'} with a ${m.pet.male ? 'female' : 'male'} that also has ${about.length === 1 ? 'it' : 'one'}.`,
+      ];
+    case 'ahead':
+      return [
+        'Keep',
+        `it has ${ids(about)}, with ${genesText(left)} to recover${other ? `. ${beside}, so this one takes its place` : ', and no other carrier of its gender has as few'}.`,
+      ];
+    case 'donor':
+      return [
+        'Keep as a donor',
+        `it has ${ids(about)}, which your line lacks, with ${genesText(left)} to recover${other ? `. ${beside}` : ''}.`,
+      ];
+    case 'spare':
+      return [
+        'Spare',
+        `it has every kept gene and nothing new, so it can stand in for ${name(other)} and let you run one more pair.`,
+      ];
+    case 'behind':
+      return [
+        "Don't keep for this",
+        `it has ${ids(about)}, but ${name(other)} has the same and ${genesText((other?.one.length ?? 0) + (other?.none.length ?? 0))} to recover. This one has ${left}.`,
+      ];
+    default:
+      return [
+        'Not useful for this target',
+        'it has no gene that your line lacks. If it comes from an introduction, it lost the new gene.',
+      ];
+  }
+});
+</script>
+
+{#snippet more(key: string, count: number)}
+  {#if count > ROWS}
+    <button type="button" class="bg-link" onclick={() => { opened[key] = !opened[key]; }}>
+      {opened[key] ? 'Show fewer' : `Show all ${count}`}
+    </button>
+  {/if}
+{/snippet}
+
+{#if shownPair}
+  <PairProgress
+    {species}
+    {targetName}
+    {genes}
+    {scope}
+    {targets}
+    {magnitudes}
+    {sizesLoading}
+    {pets}
+    {lociById}
+    sireId={shownPair.sire.pet.id}
+    damId={shownPair.dam.pet.id}
+    purpose={explain(shownPair).why}
+    newGenes={new Set(shownPair.worker?.news.map(id))}
+    compareWith={shownPair.worker && !shownPair.worker.pet.male ? 'dam' : 'sire'}
+    onBack={() => { detail = null; }}
+  />
+{:else}
+<div class="bg" data-testid="breeding-guide">
+  {#if pets.length === 0}
+    <EmptyState
+      icon="🐾"
+      title="No stabled {capitalize(species)} pets"
+      body="The next steps come from the pets in your stable. Stable some {capitalize(species)} pets in My Pets, then come back."
+    />
+  {:else if wanted.size === 0}
+    <EmptyState icon="🎯" title="This target has no genes yet" body="Set some under Edit target, then come back." />
+  {:else if lociRes.error}
+    <StatusPane variant="error" title="Could not read the genomes of your stabled pets." />
+  {:else if lociRes.loading || !lociRes.value || sizesLoading}
+    <StatusPane variant="loading" body="Reading your stable…" />
+  {:else}
+    <section class="bg-card" data-testid="guide-standing">
+      <h3>Your main line against {targetName}</h3>
+      <div class="bg-head">
+        {#each [['sire', 'Male', true], ['dam', 'Female', false]] as const as [side, label, male] (side)}
+          {@const own = line[side]}
+          <label>
+            {label}
+            <select
+              class="bg-select"
+              data-testid="guide-line-{side}"
+              value={breedingView.guideLine[species]?.[side] ?? ''}
+              onchange={(e) => setLine(side, e.currentTarget.value)}
+            >
+              <option value="">{own ? `Suggested: ${nameOf(own.id)}` : 'None close enough yet'}</option>
+              {#each usable.filter((p) => (p.gender === Gender.MALE) === male) as pet (pet.id)}<option value={pet.id}>{pet.name}</option>{/each}
+            </select>
+          </label>
+        {/each}
+      </div>
+      <div class="bg-bar" aria-hidden="true">
+        <span class="bg-kept" style:width={share(line.kept.length)}></span><span class="bg-open" style:width={share(line.open.length)}></span><span class="bg-others" style:width={share(inOthers)}></span>
+      </div>
+      <ul class="bg-numbers">
+        <li data-count="kept"><span class="bg-dot bg-kept"></span><strong>{line.kept.length}</strong> of {list.length} target genes are kept: {line.sire && line.dam ? 'both have' : 'it has'} two wanted copies</li>
+        <li data-count="open"><span class="bg-dot bg-open"></span><strong>{line.open.length}</strong> are in the line, but not {line.sire && line.dam ? 'fixed in both' : 'fixed'}</li>
+        <li data-count="others"><span class="bg-dot bg-others"></span><strong>{inOthers}</strong> are only in other stabled pets</li>
+        <li data-count="missing"><span class="bg-dot"></span><strong>{guide.missing.length}</strong> are in none of your stabled pets</li>
+        {#if guide.hidden.length > 0}<li data-count="hidden"><span class="bg-dot"></span><strong>{guide.hidden.length}</strong> cannot be told, because a genome hides them</li>{/if}
+      </ul>
+    </section>
+
+    <section class="bg-section" data-testid="guide-breed-now">
+      <div class="bg-head">
+        <h3>Breed these now</h3>
+        <label>
+          Pairs at the same time
+          <select class="bg-select" data-testid="guide-parallel" bind:value={breedingView.parallelPairs}>
+            {#each { length: MAX_PARALLEL_PAIRS } as _, i (i)}<option value={i + 1}>{i + 1}</option>{/each}
+          </select>
+        </label>
+      </div>
+      {#if guide.crosses.length === 0}
+        <p>There is no pair to breed: it takes one male and one female. You have {pluralise(stable.filter((p) => p.male).length, 'usable male')} and {pluralise(stable.filter((p) => !p.male).length, 'usable female')}.</p>
+      {:else}
+        <p class="bg-note">
+          A new gene goes through three phases: bring it in, recover the genes you keep, then fix it. Genes under way
+          come first, then new ones with the most points for the fewest genes to recover. Each pet is in one pair only.
+          When {aFoal} is born, add it to your stable and this list moves on.
+        </p>
+        <ol class="bg-pairs">
+          {#each guide.crosses as c, i (`${c.sire.pet.id}-${c.dam.pet.id}`)}
+            {@const text = explain(c)}
+            <li class="bg-card" data-testid="guide-pair" data-phase={c.phase}>
+              <span class="bg-phase">{PHASE_NAME[c.phase]}{c.gene !== null ? ` ${id(c.gene)}` : ''}</span>
+              <h4>{i + 1}. {name(c.sire)} × {name(c.dam)}</h4>
+              <p>{text.why}</p>
+              <p><strong>Keep</strong> {text.keep}</p>
+              <button type="button" class="bg-link" onclick={() => { detail = c; }}>See every gene of this pair</button>
+            </li>
+          {/each}
+        </ol>
+        {#if guide.crosses.length < breedingView.parallelPairs && guide.spareLine}
+          {@const extra = guide.spareLine}
+          <div class="bg-card" data-testid="guide-more">
+            <p>
+              You can breed {breedingView.parallelPairs} pairs at once and this uses {guide.crosses.length}, because each needs a
+              partner with all {line.kept.length} kept genes. You have {pluralise(full.filter((m) => m.pet.male).length, 'such male')}
+              and {pluralise(full.filter((m) => !m.pet.male).length, 'such female')}.
+            </p>
+            <p>
+              To run more, breed <strong>{name(extra.sire)} × {name(extra.dam)}</strong> for a round instead. {explain(extra).why}
+              <button type="button" class="bg-link" onclick={() => { detail = extra; }}>See every gene of this pair</button>
+            </p>
+          </div>
+        {/if}
+      {/if}
+      {#if benched > 0 || noGender > 0}
+        <p class="bg-note">
+          Left out:{benched > 0 ? ` ${pluralise(benched, 'benched pet')}` : ''}{benched > 0 && noGender > 0 ? ' and' : ''}{noGender > 0 ? ` ${pluralise(noGender, 'pet')} with no recorded gender` : ''}.
+        </p>
+      {/if}
+    </section>
+
+    <section class="bg-card" data-testid="guide-check">
+      <h3>{aFoalCap} was born: keep it?</h3>
+      <select
+        class="bg-select"
+        aria-label="Stabled pet to check"
+        data-testid="guide-check-pick"
+        value={checked?.id ?? ''}
+        onchange={(e) => { checkId = Number(e.currentTarget.value) || null; }}
+      >
+        <option value="">Choose a stabled pet…</option>
+        {#each usable as pet (pet.id)}<option value={pet.id}>{pet.name}</option>{/each}
+      </select>
+      {#if advice && verdict}
+        <div class="bg-result" data-testid="guide-check-result">
+          <p><strong>{verdict[0]}</strong>: {verdict[1]}</p>
+          {#if advice.other && advice.recovered.length > 0}<p>Kept genes fixed here and not in {name(advice.other)}: {ids(advice.recovered)}.</p>{/if}
+          {#if advice.other && advice.behind.length > 0}<p>Kept genes fixed in {name(advice.other)} and not here: {ids(advice.behind)}.</p>{/if}
+        </div>
+      {/if}
+    </section>
+
+    <div class="bg-two">
+      <section class="bg-card" data-testid="guide-next">
+        <h3>Genes to bring in: {inOthers}</h3>
+        <p class="bg-note">Your line lacks these and another stabled pet has them. The most points come first, or the ones you pick. To recover counts the kept genes that the donor does not have fixed.</p>
+        <table class="bg-table">
+          <thead><tr><th>Gene</th><th>Effect</th><th>Best donor</th><th class="num">To recover</th><th></th></tr></thead>
+          <tbody>
+            {#each opened.next ? guide.news : guide.news.slice(0, ROWS) as g (g.index)}
+              {@const best = g.holders[0]}
+              <tr data-gene={id(g.index)}>
+                <td>{id(g.index)}</td>
+                <td>{effect(list[g.index])}</td>
+                <td>{name(best)}{best.pet.copies[g.index] === 2 ? ' (two copies)' : ''}{g.holders.length > 1 ? `, ${g.holders.length - 1} more` : ''}</td>
+                <td class="num">{best.one.length + best.none.length}</td>
+                <td class="num">
+                  <button type="button" class="bg-link" aria-pressed={isFirst(id(g.index))} onclick={() => toggleFirst(id(g.index))}>{isFirst(id(g.index)) ? 'First ✓' : 'Do first'}</button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {@render more('next', guide.news.length)}
+      </section>
+
+      <section class="bg-card" data-testid="guide-missing">
+        <h3>Not in your stable: {pluralise(guide.missing.length, 'target gene')}</h3>
+        {#if guide.missing.length > 0}
+          <p class="bg-note">Breeding cannot give you these until a new pet brings them. The most points come first, so look for them when you capture.</p>
+          <table class="bg-table">
+            <thead><tr><th>Gene</th><th>Wanted</th><th>Effect</th></tr></thead>
+            <tbody>
+              {#each opened.missing ? guide.missing : guide.missing.slice(0, ROWS) as i (i)}
+                <tr><td>{id(i)}</td><td>{list[i].target === 'D' ? 'dominant' : 'recessive'}</td><td>{effect(list[i])}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+          {@render more('missing', guide.missing.length)}
+        {:else}
+          <p>Every target gene your pets show is in at least one of them.</p>
+        {/if}
+      </section>
+    </div>
+
+    <section class="bg-card" data-testid="guide-pets">
+      <h3>What each stabled pet is for</h3>
+      <table class="bg-table">
+        <thead>
+          <tr><th>Name</th><th>Role</th><th class="num">Target genes fixed</th><th class="num">To recover, one copy</th><th class="num">To recover, no copy</th><th>New genes it has</th></tr>
+        </thead>
+        <tbody>
+          {#each overview as m (m.pet.id)}
+            <tr data-role={m.role}>
+              <td>{name(m)}</td>
+              <td>{ROLE_NAME[m.role]}</td>
+              <td class="num">{fixedCount(m.pet)}</td>
+              <td class="num">{m.one.length}</td>
+              <td class="num">{m.none.length}</td>
+              <td title={ids(m.news)}>{ids(m.news.slice(0, 5))}{m.news.length > 5 ? ` and ${m.news.length - 5} more` : ''}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <p class="bg-note">
+        A donor has a new gene but no copy of some kept genes. A carrier has a new gene and at least one copy of every kept gene.
+      </p>
+    </section>
+
+    <p class="bg-note">
+      Points are the attribute points of the wanted version over the other one. An effect with no measured size counts as 1, and
+      points past 100 for the lower line animal count for a quarter. The odds treat each gene as inherited on its own, which is
+      not verified for the game. That a pet can be in only one pair at a time is assumed.
+    </p>
+  {/if}
+</div>
+{/if}
+
+<style>
+  .bg { display: flex; flex-direction: column; gap: var(--space-md); flex: 1; min-height: 0; overflow: auto; font-size: 12px; }
+  .bg > * { flex-shrink: 0; }
+  .bg h3 { font-size: 14px; }
+  .bg h4 { font-size: 13px; }
+  .bg ul,
+  .bg ol { margin: 0; padding: 0; list-style: none; }
+  .bg-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-xs);
+    min-width: 0;
+    padding: var(--space-md) var(--space-lg);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    overflow-wrap: anywhere;
+  }
+  .bg-section { display: flex; flex-direction: column; gap: var(--space-xs); }
+  .bg-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-xl); }
+  .bg-head label { display: inline-flex; align-items: center; gap: var(--space-2xs); color: var(--text-secondary); }
+  .bg-select {
+    max-width: 260px;
+    font-size: 12px;
+    padding: var(--space-3xs) var(--space-sm);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+  }
+  .bg-bar { display: flex; width: 100%; height: 10px; border-radius: var(--radius-sm); overflow: hidden; background: var(--bg-tertiary); }
+  .bg-numbers { display: grid; grid-template-columns: repeat(2, auto); gap: var(--space-3xs) var(--space-xl); }
+  .bg-dot { display: inline-block; width: 9px; height: 9px; margin-right: var(--space-2xs); border-radius: 50%; background: var(--bg-tertiary); border: 1px solid var(--border-secondary); }
+  .bg-kept { background: var(--success-text); }
+  .bg-open { background: var(--accent-text); }
+  .bg-others { background: var(--warning-text); }
+  .bg .bg-pairs,
+  .bg-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-md); }
+  .bg-two { align-items: start; }
+  .bg-result { display: flex; flex-direction: column; gap: var(--space-3xs); }
+  .bg-note { color: var(--text-tertiary); font-size: 11px; }
+  .bg-phase { padding: 0 var(--space-sm); border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+  .bg-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .bg-table th { font-weight: 500; text-align: left; vertical-align: bottom; color: var(--text-secondary); }
+  .bg-table th,
+  .bg-table td { padding: var(--space-3xs) var(--space-2xs); }
+  .bg-table td { vertical-align: top; }
+  .bg-table .num { text-align: right; }
+  .bg-table td:first-child,
+  .bg-table .bg-link { white-space: nowrap; }
+  .bg-link { padding: 0; border: none; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
+</style>

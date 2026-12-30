@@ -6,16 +6,12 @@ import {
   attributeChanges,
   changeAgainst,
   countDistribution,
-  foalVerdict,
   forecastGenes,
   geneList,
   lowerValues,
   missingGenes,
-  oneIn,
   percent,
   percentile,
-  rankPairs,
-  shownOver,
   signed,
   summarise,
   targetEffect,
@@ -94,8 +90,6 @@ describe('counts', () => {
       dam: { breedsTrue: 0, oneCopy: 2, noCopy: 0 },
       foal: { breedsTrue: 0.75, oneCopy: 1, noCopy: 0.25 },
     });
-    // More than one gene: 0.5 × 0.25. More than none: 1 − 0.5 × 0.75.
-    expect(summary.beats).toEqual({ sire: 0.125, dam: 0.625 });
   });
 });
 
@@ -155,54 +149,6 @@ describe('attributeChanges', () => {
   it('leaves unmeasured effects out of the points and counts them', () => {
     expect(changes(loci(D, D, x), loci(D, D, x)).get('virility')).toMatchObject({ over: { sire: 0 }, unmeasured: 1 });
   });
-
-  it('compares what two animals show', () => {
-    expect(shownOver(IDS, GENES, loci(R, x, R), loci(x, D, D), SIZES)).toEqual({
-      changes: new Map([['toughness', 8]]),
-      unmeasured: 1,
-    });
-  });
-});
-
-describe('rankPairs', () => {
-  it('puts the best chance of a better foal first, and skips unread genomes', () => {
-    const byId = new Map([
-      [1, loci(R, D, x)],
-      [2, loci(D, R, D)],
-      [3, loci(R, D, x)],
-    ]);
-    const pairs = rankPairs(TARGET, [2, 1, 9], [3], byId, (gene) => (gene === '01A1' ? 8 : 0));
-    expect(pairs.map((p) => p.sire)).toEqual([1, 2]);
-    expect(pairs[0]).toMatchObject({
-      beats: 0.25,
-      maleBeats: 0.25,
-      femaleBeats: 0.25,
-      foal: 2.25,
-      gained: 0.25,
-      lost: 0,
-      points: 0,
-    });
-    // Two finished genes of the female are lost in every foal, and none can be gained.
-    expect(pairs[1]).toMatchObject({ beats: 0, foal: 0, gained: 0, lost: 1 });
-  });
-});
-
-describe('foalVerdict', () => {
-  it('lists genes gained, lost and gone from the pair', () => {
-    const verdict = foalVerdict(TARGET, loci(R, R, D), loci(x, D, x), loci(D, R, D));
-    expect(verdict).toMatchObject({
-      gained: ['01A1'],
-      lost: ['01A2'],
-      gone: ['01A2', '01A3'],
-      copies: -2,
-      keep: false,
-    });
-  });
-
-  it('breaks a tie by copies, and cannot tell when all is hidden', () => {
-    expect(foalVerdict(TARGET, loci(x, D, D), loci(D, D, D), loci(D, D, D)).keep).toBe(true);
-    expect(foalVerdict(TARGET, loci(U, U, U), loci(D, D, D), loci(D, D, D))).toMatchObject({ keep: null, hidden: 3 });
-  });
 });
 
 describe('text', () => {
@@ -214,12 +160,6 @@ describe('text', () => {
       '17%',
       'over 99%',
       '100%',
-    ]);
-    expect([oneIn(0.17), oneIn(0.0002), oneIn(0.9), oneIn(0)]).toEqual([
-      'about 1 in 6',
-      'about 1 in 5,000',
-      null,
-      null,
     ]);
   });
 });

@@ -130,8 +130,6 @@ export interface FoalSummary {
   /** Genes breeding true in all but the lowest and the highest tenth of foals. */
   low: number;
   high: number;
-  /** Chance that a foal breeds true for more target genes than each parent. */
-  beats: Record<Side, number>;
 }
 
 export function summarise(forecasts: readonly GeneForecast[]): FoalSummary {
@@ -153,12 +151,10 @@ export function summarise(forecasts: readonly GeneForecast[]): FoalSummary {
     chances.push(g.foal[2]);
   }
   const dist = countDistribution(chances);
-  const above = (count: number) => dist.slice(count + 1).reduce((a, b) => a + b, 0);
   return {
     ...summary,
     low: percentile(dist, 0.1),
     high: percentile(dist, 0.9),
-    beats: { sire: above(summary.sire.breedsTrue), dam: above(summary.dam.breedsTrue) },
   };
 }
 
@@ -360,139 +356,6 @@ export function attributeChanges(
 /** Standard deviations either side of the average that hold 8 in 10 of a normal spread. */
 export const EIGHT_IN_TEN = 1.28;
 
-/** What one animal shows over another, in measured points by lowercased attribute. */
-export function shownOver(
-  geneIds: readonly string[],
-  genes: GeneTable,
-  animal: PetLoci,
-  other: PetLoci,
-  magnitudes: AttributeMagnitudes,
-): { changes: Map<string, number>; unmeasured: number } {
-  const changes = new Map<string, number>();
-  let unmeasured = 0;
-  for (const id of geneIds) {
-    const gene = genes[id];
-    const mine = shown(animal.get(id));
-    const theirs = shown(other.get(id));
-    if (!gene || !mine || !theirs || mine === theirs) continue;
-    for (const { attribute, points } of targetEffect(gene, id, mine, magnitudes)) {
-      if (points === null) unmeasured++;
-      else changes.set(attribute, (changes.get(attribute) ?? 0) + points);
-    }
-  }
-  return { changes, unmeasured };
-}
-
-// --- Pairs ---
-
-export interface PairScore {
-  sire: number;
-  dam: number;
-  /** Chance that a foal breeds true for more target genes than the parent of its gender, both genders alike. */
-  beats: number;
-  /** The same chance for a male foal and for a female one. */
-  maleBeats: number;
-  femaleBeats: number;
-  /** Target genes an average foal breeds true for. */
-  foal: number;
-  /** Target genes a foal breeds true for and the parent of its gender does not, on average. */
-  gained: number;
-  /** Target genes the parent of its gender breeds true for and a foal does not, on average. */
-  lost: number;
-  /** Measured points of the genes gained. */
-  points: number;
-}
-
-export function scorePair(
-  targets: Targets,
-  sire: PetLoci,
-  dam: PetLoci,
-  pointsOf: (gene: string, target: Allele) => number,
-): Omit<PairScore, 'sire' | 'dam'> {
-  const forecasts = forecastGenes(targets, sire, dam);
-  const { beats, foal } = summarise(forecasts);
-  const score = {
-    beats: (beats.sire + beats.dam) / 2,
-    maleBeats: beats.sire,
-    femaleBeats: beats.dam,
-    foal: foal.breedsTrue,
-    gained: 0,
-    lost: 0,
-    points: 0,
-  };
-  for (const g of forecasts) {
-    if (!g.foal) continue;
-    for (const side of ['sire', 'dam'] as const) {
-      if (g[side] === 2) score.lost += (1 - g.foal[2]) / 2;
-      else if (g.foal[2] > 0) {
-        score.gained += g.foal[2] / 2;
-        score.points += (g.foal[2] / 2) * pointsOf(g.gene, g.target);
-      }
-    }
-  }
-  return score;
-}
-
-/** Every male and female pair, the best chance of a better foal first. */
-export function rankPairs(
-  targets: Targets,
-  sires: readonly number[],
-  dams: readonly number[],
-  lociById: ReadonlyMap<number, PetLoci>,
-  pointsOf: (gene: string, target: Allele) => number,
-): PairScore[] {
-  const scores: PairScore[] = [];
-  for (const sire of sires) {
-    const s = lociById.get(sire);
-    if (!s) continue;
-    for (const dam of dams) {
-      const d = lociById.get(dam);
-      if (d) scores.push({ sire, dam, ...scorePair(targets, s, d, pointsOf) });
-    }
-  }
-  return scores.sort((a, b) => b.beats - a.beats || b.gained - b.lost - (a.gained - a.lost));
-}
-
-// --- A foal in hand ---
-
-export interface FoalVerdict {
-  /** Genes it breeds true for and the parent does not. */
-  gained: string[];
-  /** Genes the parent breeds true for and it does not. */
-  lost: string[];
-  /** Genes that would be in neither animal of the pair any more. */
-  gone: string[];
-  /** Copies of the target versions over the parent's, over all genes. */
-  copies: number;
-  compared: number;
-  hidden: number;
-  /** More genes breeding true, or as many and more copies. Null when no gene could be compared. */
-  keep: boolean | null;
-}
-
-/** A foal in place of the parent of its own gender, with `mate` staying in the pair. */
-export function foalVerdict(targets: Targets, foal: PetLoci, parent: PetLoci, mate: PetLoci): FoalVerdict {
-  const verdict: FoalVerdict = { gained: [], lost: [], gone: [], copies: 0, compared: 0, hidden: 0, keep: null };
-  for (const [gene, target] of targets) {
-    const mine = targetCopies(foal.get(gene), target);
-    const old = targetCopies(parent.get(gene), target);
-    if (mine === null || old === null) {
-      verdict.hidden++;
-      continue;
-    }
-    verdict.compared++;
-    verdict.copies += mine - old;
-    if (mine === 2 && old < 2) verdict.gained.push(gene);
-    if (old === 2 && mine < 2) verdict.lost.push(gene);
-    if (mine === 0 && old > 0 && targetCopies(mate.get(gene), target) === 0) verdict.gone.push(gene);
-  }
-  if (verdict.compared > 0) {
-    const net = verdict.gained.length - verdict.lost.length;
-    verdict.keep = net > 0 || (net === 0 && verdict.copies > 0);
-  }
-  return verdict;
-}
-
 // --- Text ---
 
 /** A number to one decimal place at most. */
@@ -512,9 +375,14 @@ export function percent(chance: number): string {
   return `${Math.round(chance * 100)}%`;
 }
 
-/** "about 1 in 6", or null when a share says it better. */
-export function oneIn(chance: number): string | null {
-  if (chance <= 0 || chance > 0.67) return null;
-  const n = Math.round(1 / chance);
-  return n > 1_000_000 ? 'under 1 in a million' : `about 1 in ${n.toLocaleString('en')}`;
+/** "Toughness +5, Virility up, not measured": what a gene does, with names from `nameOf`. */
+export function effectText(effects: readonly GeneEffect[], nameOf: (attribute: string) => string): string {
+  if (effects.length === 0) return 'no attribute effect';
+  return effects
+    .map((e) =>
+      e.points === null
+        ? `${nameOf(e.attribute)} ${e.up ? 'up' : 'down'}, not measured`
+        : `${nameOf(e.attribute)} ${signed(e.points)}`,
+    )
+    .join(', ');
 }

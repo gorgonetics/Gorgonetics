@@ -4,7 +4,7 @@
  * clicking them in the genome view. The Target side of the Breed destination.
  */
 import { tick } from 'svelte';
-import PairProgress from '#lib/components/breeding/PairProgress.svelte';
+import BreedingGuide from '#lib/components/breeding/BreedingGuide.svelte';
 import TargetGrid, { type TargetCell } from '#lib/components/breeding/TargetGrid.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import GeneFilterPills from '#lib/components/shared/GeneFilterPills.svelte';
@@ -280,7 +280,7 @@ function effectNote(impact: SlotImpact): string {
   {:else}
     <div class="tv-bar">
       <div class="seg" role="group" aria-label="Target view" data-testid="target-mode">
-        {#each [['edit', 'Edit target'], ['progress', 'Pair progress']] as const as [view, label] (view)}
+        {#each [['edit', 'Edit target'], ['progress', 'Next steps']] as const as [view, label] (view)}
           <button
             type="button"
             class="seg-btn"
@@ -391,7 +391,7 @@ function effectNote(impact: SlotImpact): string {
       {/if}
     </div>
     {#if !editing}
-      <PairProgress
+      <BreedingGuide
         {species}
         {genes}
         {scope}

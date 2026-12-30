@@ -213,58 +213,55 @@ test.describe('Target genome editor', () => {
   }
 });
 
-test.describe('Pair progress', () => {
+test.describe('Next steps', () => {
   const cells = (page: Page, change: string) => page.locator(`[data-testid="progress-grid"] [data-change="${change}"]`);
 
-  test('says what a foal of the stabled pair would be', async ({ page }) => {
+  test('says what to breed next and shows a pair in detail', async ({ page }) => {
     await openTargets(page);
     await createTarget(page);
     await page.locator('[data-view="progress"]').click();
-    await expect(page.getByTestId('pair-progress')).toContainText('This target has no genes yet');
+    await expect(page.getByTestId('breeding-guide')).toContainText('This target has no genes yet');
 
     await page.locator('[data-view="edit"]').click();
     await page.getByTestId('target-start').selectOption('best');
     await page.locator('[data-view="progress"]').click();
-    await expect(page.getByTestId('progress-sire').locator('option:checked')).toHaveText('Sample Horse');
-    await expect(page.getByTestId('progress-dam').locator('option:checked')).toHaveText('Roach');
-    await expect(page.getByTestId('progress-verdict')).toContainText(
-      /A male foal has a .*% chance[\s\S]*?of breeding true for more target genes than Sample Horse/,
-    );
 
-    // The three rows of the summary add up to the genes compared, for each parent.
-    const summary = page.getByTestId('progress-summary');
-    const compared = Number((await summary.locator('h3').innerText()).match(/\d+/)?.[0]);
-    for (const column of [1, 2]) {
-      const counts = await summary.locator(`tbody tr td:nth-of-type(${column})`).allInnerTexts();
-      expect(counts.reduce((sum, n) => sum + Number(n), 0)).toBe(compared);
-    }
+    // Kept, open, in other pets, in none and hidden add up to the whole target.
+    const standing = page.getByTestId('guide-standing');
+    const numbers = await standing.locator('li strong').allInnerTexts();
+    expect(numbers.reduce((sum, n) => sum + Number(n), 0)).toBe(178);
 
+    const pair = page.getByTestId('guide-pair');
+    await expect(pair).toHaveCount(1);
+    await expect(pair).toContainText('Sample Horse × Roach');
+    await expect(page.getByTestId('guide-pets').locator('tbody tr')).toHaveCount(2);
+    await expect(page.getByTestId('guide-missing')).toContainText('Not in your stable');
+
+    await page.getByTestId('guide-check-pick').selectOption('Roach');
+    await expect(page.getByTestId('guide-check-result')).toContainText('Keep');
+
+    await pair.getByRole('button', { name: 'See every gene of this pair' }).click();
     // The lists hold the genes the grid marks, and change with the parent compared.
-    const gain = page.getByTestId('progress-gain');
     for (const side of ['sire', 'dam']) {
       await page.locator(`[data-side="${side}"]`).click();
       const marked = await cells(page, 'gain').count();
-      await expect(gain.locator('h3')).toContainText(`can gain: ${marked} gene`);
+      await expect(page.getByTestId('progress-gain').locator('h3')).toContainText(`can gain: ${marked} gene`);
       const risked = await cells(page, 'lose').count();
       await expect(page.getByTestId('progress-lose').locator('h3')).toContainText(`can lose: ${risked} gene`);
     }
-
-    const open = cells(page, 'gain').first();
-    await expect(open).toHaveText(/^(25|50|✓)$/);
-    await open.click();
+    await cells(page, 'gain').first().click();
     await expect(page.getByTestId('progress-gene')).toContainText('A foal of this pair');
-    await expect(page.getByTestId('progress-gene')).toContainText('Roach');
-
     await expect(page.getByTestId('progress-attributes').locator('tbody tr')).toHaveCount(7);
-    await expect(page.getByTestId('progress-missing')).toContainText('No stabled pet has any of them');
-    await expect(page.getByTestId('progress-ranking').locator('tbody tr')).toHaveCount(1);
+    await page.getByTestId('progress-back').click();
+    await expect(pair).toBeVisible();
   });
 
   test('says what is missing when a species has no pair', async ({ page }) => {
     await openTargets(page, 'beewasp');
     await createTarget(page, 'Bees');
+    await page.getByTestId('target-start').selectOption('best');
     await page.locator('[data-view="progress"]').click();
-    await expect(page.getByTestId('pair-progress')).toContainText('You have 0 males and 1 female');
+    await expect(page.getByTestId('guide-breed-now')).toContainText('You have 0 usable males and 1 usable female');
   });
 
   for (const width of [1200, 1400]) {
@@ -274,6 +271,10 @@ test.describe('Pair progress', () => {
       await createTarget(page);
       await page.getByTestId('target-scope').selectOption('Kurbone');
       await page.locator('[data-view="progress"]').click();
+      expect(
+        await page.getByTestId('breeding-guide').evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      await page.getByTestId('guide-pair').getByRole('button').click();
       for (const id of ['progress-grid', 'pair-progress']) {
         const overflow = await page.getByTestId(id).evaluate((el) => el.scrollWidth - el.clientWidth);
         expect(overflow, id).toBeLessThanOrEqual(0);
