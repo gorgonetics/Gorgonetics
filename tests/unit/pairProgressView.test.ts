@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { breedingView } from '#lib/stores/breeding.svelte.js';
 import { GeneType, type Pet } from '#lib/types/index.js';
-import { EMPTY_MAGNITUDES } from '#lib/utils/attributePoints.js';
+import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
 
 const { DOMINANT: D, MIXED: x, RECESSIVE: R } = GeneType;
@@ -50,25 +50,30 @@ const gene = {
   breed: '',
 };
 
+// Only the first gene has a measured size.
+const SIZES: AttributeMagnitudes = { points: new Map([['01A1:recessive', 8]]), coverage: new Map() };
+
 async function show(pets = PETS) {
   render(PairProgress, {
     species: 'beewasp',
+    targetName: 'Perfect',
     genes: Object.fromEntries(IDS.map((id) => [id, gene])),
     scope: IDS,
     targets: new Map(IDS.map((id) => [id, R])),
-    magnitudes: EMPTY_MAGNITUDES,
-    attributes: ['toughness'],
+    magnitudes: SIZES,
+    sizesLoading: false,
     pets,
   });
-  if (pets.length > 0) await waitFor(() => screen.getByTestId('progress-advice'));
+  if (pets.length > 0) await waitFor(() => screen.getByTestId('progress-verdict'));
 }
 
+const text = (id: string) => (screen.getByTestId(id).textContent ?? '').replace(/\s+/g, ' ').trim();
 const picked = (id: string) => (screen.getByTestId(id) as HTMLSelectElement).selectedOptions[0].textContent;
-const ranking = () =>
-  within(screen.getByTestId('progress-ranking'))
+const rows = (id: string) =>
+  within(screen.getByTestId(id))
     .getAllByRole('row')
     .slice(1)
-    .map((row) => [...row.querySelectorAll('td')].slice(0, 2).map((td) => td.textContent));
+    .map((row) => [...row.querySelectorAll('td')].map((td) => (td.textContent ?? '').replace(/\s+/g, ' ').trim()));
 
 describe('PairProgress', () => {
   beforeEach(() => {
@@ -77,48 +82,82 @@ describe('PairProgress', () => {
   });
   afterEach(cleanup);
 
-  it('opens on the pair nearest the target and names who has a missing gene', async () => {
+  it('opens on the pair likeliest to give a better offspring and states the odds', async () => {
     await show();
     expect([picked('progress-sire'), picked('progress-dam')]).toEqual(['Ash', 'Clover']);
-    expect(screen.getByTestId('progress-advice').textContent).toContain(
-      '1 target gene is in neither parent (1 in another',
+    expect(text('progress-verdict')).toContain(
+      'A male offspring has a 25% chance (about 1 in 4) of breeding true for more target genes than Ash.',
     );
-    // Elm breeds true for it, and so does Daisy.
-    expect(screen.getByTestId('progress-bring-in').textContent).toContain('Daisy (breeds true), 1 more');
+    // Breeds true, one copy, no copy: Ash, Clover, average offspring.
+    expect(rows('progress-summary')).toEqual([
+      ['1', '1', '1.3'],
+      ['1', '1', '0.5'],
+      ['1', '1', '1.3'],
+    ]);
+    expect(text('progress-range')).toContain('breed true for 1 to 2 target genes');
   });
 
-  it('ranks pairs, marks and hides those that undo genes, and shows a picked one', async () => {
+  it('lists what can be gained, lost and not reached, with effects and odds', async () => {
     await show();
-    expect(ranking()).toHaveLength(4);
-    expect(ranking()[0]).toEqual(['Birch', 'Clover']);
-    const row = within(screen.getByTestId('progress-ranking')).getAllByRole('row')[1];
-    expect(row.textContent).toContain('⚠ 1');
-    await fireEvent.click(within(row).getByRole('button', { name: 'Show' }));
+    expect(text('progress-gain')).toContain('An offspring can gain: 1 gene, 0.3 on average, about 0 points');
+    expect(rows('progress-gain')).toEqual([['01A2', 'Toughness up, not measured', '25%']]);
+    expect(text('progress-lose')).toContain('can lose: 0 genes');
+    expect(rows('progress-missing')).toEqual([['02A1', 'Toughness up, not measured', 'Daisy and 1 more']]);
+
+    await fireEvent.change(screen.getByTestId('progress-dam'), { target: { value: '4' } });
+    expect(rows('progress-lose')).toEqual([['01A1', 'Toughness +8', '100%']]);
+    const toughness = screen.getByTestId('progress-attributes').querySelector('[data-attribute="toughness"]');
+    // Every offspring shows the dominant version of 01A1, as Daisy does and Ash does not.
+    expect([...(toughness?.querySelectorAll('td') ?? [])].map((td) => td.textContent?.trim())).toEqual([
+      '▼ −8',
+      '= 0',
+      '▼ −8',
+      '1',
+    ]);
+    expect(text('progress-missing')).toContain('can carry them but not breed true');
+  });
+
+  it('compares the lists with the parent the player picks', async () => {
+    await show();
+    await fireEvent.change(screen.getByTestId('progress-dam'), { target: { value: '4' } });
+    await fireEvent.click(within(screen.getByTestId('progress-side')).getByRole('button', { name: /against Daisy/ }));
+    expect(rows('progress-lose')).toEqual([['02A1', 'Toughness up, not measured', '100%']]);
+  });
+
+  it('ranks the pairs by the chance of a better offspring, and shows a picked one', async () => {
+    await show();
+    const ranked = rows('progress-ranking');
+    expect(ranked).toHaveLength(4);
+    expect(ranked[0]).toEqual(['Ash', 'Clover', '25%', '25%', '25%', '1.3', '+0.3', '0', '0', 'Shown']);
+    const birch = within(screen.getByTestId('progress-ranking'))
+      .getAllByRole('row')
+      .find((row) => row.textContent?.includes('Birch') && row.textContent.includes('Clover')) as HTMLElement;
+    await fireEvent.click(within(birch).getByRole('button', { name: 'Show' }));
     expect(picked('progress-sire')).toBe('Birch');
-    await fireEvent.click(screen.getByTestId('progress-hide-undoing'));
-    expect(ranking()).toEqual([['Ash', 'Clover']]);
   });
 
   it('leaves benched pets out of the ranking', async () => {
     breedingView.benchedIds = new Set([2]);
     await show();
-    expect(ranking().map(([sire]) => sire)).toEqual(['Ash', 'Ash']);
-    expect(screen.getByTestId('progress-ranking').textContent).toContain('1 benched pet left out');
+    expect(rows('progress-ranking').map(([sire]) => sire)).toEqual(['Ash', 'Ash']);
+    expect(text('progress-ranking')).toContain('1 benched pet left out');
   });
 
-  it('compares an offspring with the parent of its gender, or asks when it has none', async () => {
+  it('says what an offspring gained, lost and shows, and why to keep it or not', async () => {
     await show();
     const pick = screen.getByTestId('progress-offspring-pick');
     await fireEvent.change(pick, { target: { value: '2' } });
-    // Birch loses 01A1 and finishes 01A2: half a copy short of Ash.
-    expect(screen.getByTestId('progress-verdict').textContent).toContain("Don't keep: not better than Ash");
+    const birch = text('progress-offspring-result');
+    expect(birch).toContain("Don't keep: it breeds true for as many target genes as Ash and carries 1 fewer copy.");
+    expect(birch).toContain('Gained 1 gene breeding true: 01A2.');
+    expect(birch).toContain('Lost 1 gene breeding true: 01A1.');
+    expect(birch).toContain('Shows Toughness −8 against Ash, and 1 change of no known size.');
+
     await fireEvent.change(pick, { target: { value: '5' } });
-    expect(screen.getByTestId('progress-verdict').textContent).toContain('Keep: better than Ash');
-    expect(screen.getByTestId('progress-offspring').textContent).toContain('Its gender is not recorded');
-    await fireEvent.change(within(screen.getByTestId('progress-offspring')).getAllByRole('combobox')[1], {
-      target: { value: 'dam' },
-    });
-    await waitFor(() => expect(screen.getByTestId('progress-verdict').textContent).toContain('better than Clover'));
+    expect(text('progress-offspring-result')).toContain('Keep: it breeds true for 2 more target genes than Ash.');
+    expect(text('progress-offspring')).toContain('Its gender is not recorded');
+    await fireEvent.change(screen.getByTestId('progress-offspring-against'), { target: { value: 'dam' } });
+    await waitFor(() => expect(text('progress-offspring-result')).toContain('than Clover'));
   });
 
   it('says so when nothing is stabled', async () => {

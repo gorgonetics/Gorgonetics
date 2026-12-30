@@ -52,7 +52,7 @@ export const breedingView = $state({
   mode: 'pairs' as 'pairs' | 'target',
   /** In target mode: edit the target, or see how a pair stands against it. */
   targetView: 'edit' as 'edit' | 'progress',
-  /** The pair looked at in pair progress, by species. Absent: the one nearest the target. */
+  /** The pair looked at in pair progress, by species. Absent: the one likeliest to give a better foal. */
   targetPairs: {} as Record<string, { sire: number; dam: number } | undefined>,
   /** Player-selected offspring breed (horse-only; '' = no filter / mixed). */
   offspringBreed: '' as string,

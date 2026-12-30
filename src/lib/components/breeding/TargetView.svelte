@@ -397,7 +397,8 @@ function effectNote(impact: SlotImpact): string {
         {scope}
         targets={target.genes}
         magnitudes={scoring}
-        attributes={Object.keys(attributes)}
+        targetName={target.name}
+        sizesLoading={sizes.loading}
         pets={stabledPets}
       />
     {:else}

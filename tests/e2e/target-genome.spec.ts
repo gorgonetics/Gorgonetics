@@ -214,41 +214,49 @@ test.describe('Target genome editor', () => {
 });
 
 test.describe('Pair progress', () => {
-  const states = (page: Page, state: string) => page.locator(`[data-testid="progress-grid"] [data-state="${state}"]`);
+  const cells = (page: Page, change: string) => page.locator(`[data-testid="progress-grid"] [data-change="${change}"]`);
 
-  test('shows where the stabled pair stands on each target gene', async ({ page }) => {
+  test('says what a foal of the stabled pair would be', async ({ page }) => {
     await openTargets(page);
     await createTarget(page);
     await page.locator('[data-view="progress"]').click();
-    await expect(page.getByTestId('progress-advice')).toContainText('no genes yet');
+    await expect(page.getByTestId('pair-progress')).toContainText('This target has no genes yet');
 
     await page.locator('[data-view="edit"]').click();
     await page.getByTestId('target-start').selectOption('best');
     await page.locator('[data-view="progress"]').click();
     await expect(page.getByTestId('progress-sire').locator('option:checked')).toHaveText('Sample Horse');
     await expect(page.getByTestId('progress-dam').locator('option:checked')).toHaveText('Roach');
-    await expect(page.getByTestId('progress-advice')).toContainText(/^Collect first: \d+ target genes are in neither/);
+    await expect(page.getByTestId('progress-verdict')).toContainText(
+      /A male foal has a .*% chance[\s\S]*?of breeding true for more target genes than Sample Horse/,
+    );
 
-    // Every target gene is in one state, and the legend counts them.
-    const counts = [];
-    for (const state of ['done', 'both-can-pass', 'one-can-pass', 'in-stable', 'nobody', 'unknown']) {
-      counts.push(await states(page, state).count());
+    // The three rows of the summary add up to the genes compared, for each parent.
+    const summary = page.getByTestId('progress-summary');
+    const compared = Number((await summary.locator('h3').innerText()).match(/\d+/)?.[0]);
+    for (const column of [1, 2]) {
+      const counts = await summary.locator(`tbody tr td:nth-of-type(${column})`).allInnerTexts();
+      expect(counts.reduce((sum, n) => sum + Number(n), 0)).toBe(compared);
     }
-    expect(counts.reduce((a, b) => a + b, 0)).toBe(178);
-    await expect(page.getByTestId('progress-legend')).toContainText(`${counts[0]} both breed true`);
 
-    // The mark tells the state without its colour; points replace it on unfinished genes.
-    const open = states(page, 'both-can-pass').first();
-    await expect(open).toHaveText('2');
-    await page.getByTestId('progress-points').check();
-    await expect(states(page, 'done').first()).toHaveText('✓');
+    // The lists hold the genes the grid marks, and change with the parent compared.
+    const gain = page.getByTestId('progress-gain');
+    for (const side of ['sire', 'dam']) {
+      await page.locator(`[data-side="${side}"]`).click();
+      const marked = await cells(page, 'gain').count();
+      await expect(gain.locator('h3')).toContainText(`can gain: ${marked} gene`);
+      const risked = await cells(page, 'lose').count();
+      await expect(page.getByTestId('progress-lose').locator('h3')).toContainText(`can lose: ${risked} gene`);
+    }
+
+    const open = cells(page, 'gain').first();
+    await expect(open).toHaveText(/^(25|50|✓)$/);
     await open.click();
-    await expect(page.getByTestId('progress-gene')).toContainText('Both can pass it');
+    await expect(page.getByTestId('progress-gene')).toContainText('A foal of this pair');
     await expect(page.getByTestId('progress-gene')).toContainText('Roach');
 
-    await expect(page.getByTestId('progress-breed-next').locator('li').first()).toBeVisible();
-    await expect(page.getByTestId('progress-bring-in')).toContainText('no stabled pet has it');
-    await expect(page.getByTestId('progress-chromosomes').locator('tbody tr')).toHaveCount(7);
+    await expect(page.getByTestId('progress-attributes').locator('tbody tr')).toHaveCount(7);
+    await expect(page.getByTestId('progress-missing')).toContainText('No stabled pet has any of them');
     await expect(page.getByTestId('progress-ranking').locator('tbody tr')).toHaveCount(1);
   });
 
