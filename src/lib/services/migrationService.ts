@@ -670,6 +670,34 @@ const MIGRATIONS: Migration[] = [
       ]);
     },
   },
+  {
+    version: 28,
+    description: 'Store target genomes: the genes a breeding project wants (#674)',
+    up: async () => {
+      // `genes` is a JSON map of gene id to 'D' or 'R'; an absent gene means
+      // "any". `breed` NULL means generic genes only. The partial index holds
+      // the rule of one active target per species.
+      await getDb().transaction([
+        {
+          sql: `CREATE TABLE IF NOT EXISTS target_genomes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            species TEXT NOT NULL,
+            name TEXT NOT NULL,
+            breed TEXT,
+            genes TEXT NOT NULL DEFAULT '{}',
+            is_active INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )`,
+        },
+        {
+          sql: `CREATE UNIQUE INDEX IF NOT EXISTS idx_target_genomes_active
+                ON target_genomes (species) WHERE is_active = 1`,
+        },
+        { sql: 'PRAGMA user_version = 28' },
+      ]);
+    },
+  },
 ];
 
 /** Derived from the last migration — no manual bookkeeping needed. */

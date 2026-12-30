@@ -15,7 +15,9 @@ import type {
 } from '#lib/types/index.js';
 import { isTauri } from '#lib/utils/environment.js';
 import { decodeLoci, encodeLoci, layoutId, storedGenomeEntries } from '#lib/utils/lociCodec.js';
+import { decodeTargets, encodeTargets } from '#lib/utils/targetGenome.js';
 import { now } from '#lib/utils/timestamp.js';
+import { normalizeSpecies } from './configService.js';
 import { getDb, type TxStatement } from './database.js';
 import { refreshGeneTemplatesIfChanged } from './demoService.js';
 import { pickExportSavePath, saveExportBinaryFile } from './fileService.js';
@@ -169,6 +171,10 @@ async function gatherBackupContents(
         const picked = rows.map((r) => Object.fromEntries(t.columns.map((c) => [c, r[c] ?? null])));
         textEntries.push({ archive_path: `${t.table}.json`, contents: JSON.stringify(picked) });
       }
+
+      const targets = await db.select<Record<string, unknown>[]>('SELECT * FROM target_genomes ORDER BY id');
+      const pickedTargets = targets.map((r) => Object.fromEntries(TARGET_COLUMNS.map((c) => [c, r[c] ?? null])));
+      textEntries.push({ archive_path: TARGETS_FILE, contents: JSON.stringify(pickedTargets) });
     }
   }
 
@@ -446,6 +452,74 @@ async function importPetSideTables(zip: JSZip, options: ImportOptions): Promise<
   if (statements.length > 0) await getDb().transaction(statements);
 }
 
+const TARGETS_FILE = 'target_genomes.json';
+const TARGET_COLUMNS = ['species', 'name', 'breed', 'genes', 'is_active', 'created_at', 'updated_at'];
+
+/**
+ * Restore the saved target genomes, with the pets. As for PET_SIDE_TABLES, an
+ * archive without the file (schema before v28) or with a damaged one leaves
+ * the stored targets alone, and merge keeps what is already stored.
+ *
+ * A target has no content hash, so merge knows it by its species and creation
+ * time, which a rename or an edit does not change. A species keeps its active
+ * target on merge; the archive's is active only where there is none.
+ */
+async function importTargetGenomes(zip: JSZip, options: ImportOptions): Promise<void> {
+  const file = zip.file(TARGETS_FILE);
+  if (!file) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await file.async('string'));
+  } catch (err) {
+    console.warn(`Backup import: skipped ${TARGETS_FILE}, which is not valid JSON:`, err);
+    return;
+  }
+  if (!Array.isArray(parsed)) return;
+
+  const db = getDb();
+  const key = (r: Record<string, unknown>) => `${r.species}|${r.created_at}`;
+  const stored =
+    options.mode === 'merge'
+      ? await db.select<Record<string, unknown>[]>('SELECT species, is_active, created_at FROM target_genomes')
+      : [];
+  const known = new Set(stored.map(key));
+  const hasActive = new Set(stored.filter((r) => Number(r.is_active) === 1).map((r) => r.species));
+
+  const rows: Record<string, unknown>[] = [];
+  for (const r of parsed as unknown[]) {
+    if (!r || typeof r !== 'object') continue;
+    const raw = r as Record<string, unknown>;
+    const species = typeof raw.species === 'string' ? normalizeSpecies(raw.species) : '';
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    const genes = decodeTargets(raw.genes);
+    if (!species || !name || !genes) {
+      console.warn('Backup import: skipped a malformed target genome');
+      continue;
+    }
+    const createdAt = typeof raw.created_at === 'string' ? raw.created_at : now();
+    const row: Record<string, unknown> = {
+      species,
+      name,
+      breed: typeof raw.breed === 'string' && raw.breed ? raw.breed : null,
+      genes: encodeTargets(genes),
+      is_active: 0,
+      created_at: createdAt,
+      updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : createdAt,
+    };
+    if (known.has(key(row))) continue;
+    if (Number(raw.is_active) === 1 && !hasActive.has(species)) {
+      row.is_active = 1;
+      hasActive.add(species);
+    }
+    rows.push(row);
+  }
+
+  const statements: TxStatement[] = [];
+  if (options.mode === 'replace') statements.push({ sql: 'DELETE FROM target_genomes' });
+  statements.push(...buildBatchInserts('target_genomes', TARGET_COLUMNS, rows));
+  if (statements.length > 0) await db.transaction(statements);
+}
+
 /** Shared gene/pet import logic used by both v1 and v2 paths. */
 async function importGenesAndPets(
   genes: Record<string, unknown>[] | null,
@@ -647,6 +721,7 @@ async function importFromZip(zip: JSZip, options: ImportOptions): Promise<Import
     }
     if (tagStatements.length > 0) await db.transaction(tagStatements);
     await importPetSideTables(zip, options);
+    await importTargetGenomes(zip, options);
   }
 
   let imagesImported = 0;

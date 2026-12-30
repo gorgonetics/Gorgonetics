@@ -22,6 +22,13 @@ import {
 import { closeDatabase, getDb, initDatabase } from '#lib/services/database.js';
 import { CURRENT_SCHEMA_VERSION, runMigrations } from '#lib/services/migrationService.js';
 import { clearAttributeMagnitudesCache, studyRunFor } from '#lib/services/studyService.js';
+import {
+  createTargetGenome,
+  deleteTargetGenome,
+  listTargetGenomes,
+  renameTargetGenome,
+  setActiveTargetGenome,
+} from '#lib/services/targetGenomeService.js';
 import type { ImportMode } from '#lib/types/index.js';
 import { loadAllPetLoci } from '#lib/utils/petLoci.js';
 
@@ -643,6 +650,72 @@ describe('Backup Service', () => {
       await seed();
       await importDatabase(await buildZip({ pets: [samplePet] }), opts('replace'));
       expect(await counts()).toEqual([1, 1, 1]);
+    });
+  });
+
+  describe('target genomes', () => {
+    const opts = (mode: ImportMode) => ({ mode, includeGenes: false, includePets: true, includeImages: false });
+    const seed = async () => {
+      const id = await createTargetGenome({
+        species: 'horse',
+        name: 'Base',
+        breed: 'Kurbone',
+        genes: new Map([['01A1', 'R']]),
+      });
+      await setActiveTargetGenome(id);
+      return id;
+    };
+
+    it('round-trips through an export and a replace restore', async () => {
+      await seed();
+      const [before] = await listTargetGenomes('horse');
+      const bytes = await exportToBytes();
+      await deleteTargetGenome(before.id);
+      await createTargetGenome({ species: 'horse', name: 'Later' });
+      await importDatabase(bytes, opts('replace'));
+      const after = await listTargetGenomes('horse');
+      expect(after).toHaveLength(1);
+      expect({ ...after[0], id: before.id }).toEqual(before);
+    });
+
+    it('merge keeps the stored version of a target and its edits', async () => {
+      const id = await seed();
+      const bytes = await exportToBytes();
+      await renameTargetGenome(id, 'Renamed');
+      await importDatabase(bytes, opts('merge'));
+      expect((await listTargetGenomes('horse')).map((t) => t.name)).toEqual(['Renamed']);
+    });
+
+    it('merge adds a missing target without a second active one', async () => {
+      await seed();
+      const zip = await JSZip.loadAsync(await exportToBytes());
+      const row = JSON.parse((await zip.file('target_genomes.json')?.async('string')) ?? '')[0];
+      zip.file('target_genomes.json', JSON.stringify([{ ...row, name: 'Other', created_at: '2026-01-01' }]));
+      await importDatabase(await zip.generateAsync({ type: 'uint8array' }), opts('merge'));
+      const active = (await listTargetGenomes('horse')).map((t) => [t.name, t.active]);
+      expect(active).toEqual([
+        ['Other', false],
+        ['Base', true],
+      ]);
+    });
+
+    it('skips a malformed target and restores the rest', async () => {
+      await seed();
+      const zip = await JSZip.loadAsync(await exportToBytes());
+      const row = JSON.parse((await zip.file('target_genomes.json')?.async('string')) ?? '')[0];
+      zip.file('target_genomes.json', JSON.stringify([{ ...row, genes: '{"01A1":"x"}' }, null, row]));
+      await importDatabase(await zip.generateAsync({ type: 'uint8array' }), opts('replace'));
+      expect(await listTargetGenomes('horse')).toHaveLength(1);
+    });
+
+    it('an older or damaged backup leaves the stored targets alone', async () => {
+      await seed();
+      const older = await buildZip({ pets: [samplePet], metaOverrides: { schema_version: 27 } });
+      expect((await importDatabase(older, opts('replace'))).pets).toBe(1);
+      const zip = await JSZip.loadAsync(older);
+      zip.file('target_genomes.json', '[{"species"');
+      await importDatabase(await zip.generateAsync({ type: 'uint8array' }), opts('replace'));
+      expect(await listTargetGenomes('horse')).toHaveLength(1);
     });
   });
 
