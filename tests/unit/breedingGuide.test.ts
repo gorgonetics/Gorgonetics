@@ -178,3 +178,114 @@ describe('averageFixed', () => {
     expect(averageFixed(pet(1, 'm', '2210000'), pet(2, 'f', '2110000'))).toBe(1.75);
   });
 });
+
+describe('a stable with limited space', () => {
+  const LINE = { picked: { sire: 1, dam: 2 } };
+  const releases = (pets: GuidePet[], options = {}) =>
+    guide(pets, { ...LINE, ...options }).releases.map((r) => [r.member.pet.id, r.reason]);
+
+  it('lists what the plan does not use, with the reason, and never the line', () => {
+    const pets = [
+      SIRE,
+      DAM,
+      pet(3, 'm', '1111000'), // the male of the line has all of it
+      pet(4, 'f', '2220010'), // the best donor of 02A2
+      pet(5, 'm', '0000010'), // a worse one of the other gender
+      pet(6, 'f', '2220001'), // the only donor of 02A3
+    ];
+    expect(releases(pets)).toEqual([
+      [3, 'superseded'],
+      [5, 'covered'],
+    ]);
+    expect(guide(pets, LINE).releases[1].by.map((m) => m.pet.id)).toEqual([4]);
+    expect(releases(pets, { pinned: new Set([3]), busy: new Set([5]) })).toEqual([]);
+  });
+
+  it('keeps every new gene in the stable when all of the list goes at once', () => {
+    // Each of two identical donors makes the other one unnecessary, but not both.
+    const pets = [SIRE, DAM, pet(3, 'f', '2220010'), pet(4, 'f', '2220010')];
+    expect(releases(pets)).toEqual([[4, 'superseded']]);
+  });
+
+  it('does not judge a genome that hides a gene the plan lacks', () => {
+    expect(releases([SIRE, DAM, pet(3, 'm', '111100?')])).toEqual([]);
+  });
+
+  it('names a different release for each foal that takes a slot', () => {
+    const pets = [
+      SIRE,
+      DAM,
+      pet(3, 'f', '2220011'), // two genes, so it stays after a foal has one
+      pet(4, 'm', '0000100'),
+      pet(5, 'm', '1111000'),
+      pet(6, 'f', '1111000'),
+    ];
+    const [first, second] = guide(pets, LINE).crosses;
+    expect(first.room).toMatchObject({
+      replaces: false,
+      stillFor: [5],
+      slot: true,
+      release: { member: { pet: { id: 5 } } },
+    });
+    // The other donor has one gene, so a foal with it takes its place.
+    expect(second.room).toEqual({ replaces: true, stillFor: [], slot: false, release: null });
+  });
+
+  it('holds a new gene back when the slots are full, and says what would free one', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '2220011'), pet(4, 'f', '1000200')];
+    const full = guide(pets, { ...LINE, room: 4, first: ['02A3'] });
+    expect(full.crosses.map((c) => c.phase)).toEqual(['bring']);
+    expect(full.crosses[0].gene).toBe(4);
+    expect(full.held).toMatchObject([{ gene: 6, donor: { pet: { id: 3 } } }]);
+    expect(guide(pets, { ...LINE, room: 5, first: ['02A3'] }).held).toEqual([]);
+  });
+
+  it('makes room for a foal under way with the least useful donor, and says what goes', () => {
+    // The carrier has two new genes, so it stays after a foal has one of them.
+    const pets = [SIRE, DAM, pet(3, 'f', '2221110'), pet(4, 'm', '0000001')];
+    const [first] = guide(pets, { ...LINE, room: 4 }).crosses;
+    expect(first).toMatchObject({ phase: 'recover', gene: 5 });
+    expect(first.room).toMatchObject({ stillFor: [4], slot: true, release: { member: { pet: { id: 4 } }, lost: [6] } });
+  });
+
+  it('drops the least useful donor when the plan has too few slots, and says what is lost', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '2220010'), pet(4, 'f', '0000100')];
+    const small = guide(pets, { ...LINE, room: 3 });
+    expect(small.uses.map((u) => u.member.pet.id)).toEqual([1, 2, 3]);
+    expect(small.releases).toMatchObject([{ member: { pet: { id: 4 } }, reason: 'room', lost: [4] }]);
+    expect(guide(pets, { ...LINE, room: 1 }).uses).toHaveLength(2);
+  });
+
+  it('goes on with a carrier when full, and starts nothing new or spare', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '2111100'), pet(4, 'm', '2220010')];
+    const full = guide(pets, { ...LINE, room: 3 });
+    expect(full.crosses.map((c) => c.phase)).toEqual(['recover']);
+    expect(full.crosses[0].room).toMatchObject({ replaces: true, slot: false });
+    expect(full.spareLine).toBeNull();
+    expect(guide([SIRE, DAM], { ...LINE, room: 2 }).crosses).toEqual([]);
+  });
+
+  it('keeps the line while its animals are busy', () => {
+    const pets = [SIRE, DAM, pet(3, 'm', '1111000'), pet(4, 'f', '0000100')];
+    const busy = buildGuide(GENES, pets, { busy: new Set([1, 2]) });
+    expect([busy.line.sire?.id, busy.line.dam?.id, busy.crosses, busy.spareLine]).toEqual([1, 2, [], null]);
+  });
+
+  it('says who a kept foal makes unnecessary, or whom to release for it', () => {
+    const judge = (foal: GuidePet, ...others: GuidePet[]) =>
+      foalAdvice(GENES, foal, [SIRE, DAM, ...others, foal], LINE);
+    const carrier = pet(3, 'f', '2111100');
+    const idle = pet(4, 'm', '1111000');
+    const ids = (list: { member: { pet: GuidePet } }[]) => list.map((r) => r.member.pet.id);
+
+    const better = judge(pet(9, 'f', '2212100'), carrier, idle);
+    expect([better.keep, ids(better.unneeded), better.makeRoom]).toEqual([true, [3], null]);
+    const brother = judge(pet(9, 'm', '2212100'), carrier, idle);
+    expect([brother.keep, brother.unneeded, brother.makeRoom?.member.pet.id]).toEqual([true, [], 4]);
+    const worse = judge(pet(9, 'f', '1111100'), carrier, idle);
+    expect([worse.keep, worse.release?.reason, worse.unneeded]).toEqual([false, 'superseded', []]);
+    const line = judge(pet(9, 'f', '2222200'), carrier);
+    expect([line.keep, line.verdict]).toEqual([true, 'replaces']);
+    expect(ids(line.unneeded)).toContain(2);
+  });
+});

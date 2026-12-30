@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { breedingView } from '#lib/stores/breeding.svelte.js';
+import { settings } from '#lib/stores/settings.js';
 import { GeneType, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
@@ -20,6 +22,11 @@ const GENOMES = new Map([
 vi.mock('#lib/utils/petLoci.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('#lib/utils/petLoci.js')>()),
   loadAllPetLoci: vi.fn(async (ids: number[]) => new Map(ids.map((id) => [id, GENOMES.get(id)]))),
+}));
+
+vi.mock('#lib/services/settingsService.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/services/settingsService.js')>()),
+  setSetting: vi.fn(async () => {}),
 }));
 
 // jsdom has no layout, so the grid keeps its fallback cell size.
@@ -76,6 +83,7 @@ describe('BreedingGuide', () => {
     breedingView.guideLine = {};
     breedingView.guideFirst = {};
     breedingView.parallelPairs = 6;
+    settings.update((all) => ({ ...all, 'target.stableSlots': {} }));
     breedingView.benchedIds = new Set();
   });
   afterEach(cleanup);
@@ -87,7 +95,7 @@ describe('BreedingGuide', () => {
     // Ash and Clover share 01A1 in two copies and 01A2 in one. Nobody but Daisy and Elm has 02A1.
     expect(text('guide-standing')).toContain('1 of 3 target genes are kept');
     expect([role('Ash'), role('Daisy'), role('Birch')]).toEqual(['line', 'donor', 'none']);
-    expect(text('guide-breed-now')).toContain('Left out: 1 pet with no recorded gender');
+    expect(text('guide-breed-now')).toContain('Left out of the pairs: 1 pet with no recorded gender');
   });
 
   it('brings a gene in and says that kept genes drop on purpose', async () => {
@@ -115,14 +123,41 @@ describe('BreedingGuide', () => {
     expect(crosses()[0]).toContain('25% of offspring get two copies of 01A2');
   });
 
-  it('judges a pet, and leaves benched ones out', async () => {
+  it('judges a pet, and leaves benched ones out of the pairs', async () => {
     breedingView.benchedIds = new Set([2]);
     await show();
     const pick = screen.getByTestId('guide-check-pick');
-    expect(pick.textContent).not.toContain('Birch');
     await fireEvent.change(pick, { target: { value: '4' } });
-    expect(text('guide-check-result')).toContain('Keep as a donor: it has 02A1');
+    expect(text('guide-check-result')).toContain('Keep, as a donor: it has 02A1');
     expect(text('guide-breed-now')).toContain('1 benched pet');
+    // A benched pet is breeding, so it is in no pair and is not offered for release.
+    expect(crosses().join()).not.toContain('Birch');
+    expect(text('guide-release')).not.toContain('Birch');
+  });
+
+  it('says who can go, and that it is for this target only', async () => {
+    await show();
+    expect(text('guide-release')).toContain('Can be released: 1 pet');
+    expect(text('guide-release')).toContain('This is for Perfect only');
+    expect(text('guide-release')).toMatch(/Birch ?It has no gene that your line lacks/);
+    await fireEvent.change(screen.getByTestId('guide-check-pick'), { target: { value: '2' } });
+    expect(text('guide-check-result')).toContain("Don't keep");
+    cleanup();
+    await show(PETS.map((p) => (p.id === 2 ? { ...p, starred: true } : p)));
+    expect(text('guide-release')).toContain('Can be released: 0 pets');
+  });
+
+  it('keeps to the slots the player gives, and remembers them by species', async () => {
+    await show();
+    expect(text('guide-room')).toContain('The plan uses 3 of your 5 stabled pets');
+    const slots = screen.getByTestId('guide-slots');
+    expect((slots as HTMLInputElement).value).toBe('');
+    await fireEvent.change(slots, { target: { value: '2' } });
+    expect(text('guide-room')).toContain('The plan uses 2 of your 5 stabled pets');
+    expect(text('guide-release')).toMatch(/Daisy ?It does not fit in your 2 slots. No pet that stays has 02A1/);
+    expect(get(settings)['target.stableSlots']).toEqual({ beewasp: 2 });
+    await fireEvent.change(slots, { target: { value: '' } });
+    expect((slots as HTMLInputElement).value).toBe('');
   });
 
   it('says so when nothing is stabled, or no gene is set', async () => {

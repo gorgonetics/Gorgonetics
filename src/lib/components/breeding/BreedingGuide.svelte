@@ -12,6 +12,7 @@ import { getAllAttributes } from '#lib/services/configService.js';
 import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { localPetsRevision } from '#lib/services/petService.js';
 import { breedingView } from '#lib/stores/breeding.svelte.js';
+import { settings, settingsActions } from '#lib/stores/settings.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import {
@@ -28,6 +29,7 @@ import {
   type Member,
   type Phase,
   pickLine,
+  type Release,
   type Role,
   recoveryCost,
 } from '#lib/utils/breedingGuide.js';
@@ -70,14 +72,9 @@ const lociById = $derived<ReadonlyMap<number, PetLoci>>(lociRes.value ?? new Map
 const petById = $derived(new Map(pets.map((p) => [p.id, p])));
 const nameOf = (id: number | undefined) => petById.get(id ?? -1)?.name ?? '';
 
-/** Pets that can take part: a known gender and a saved genome, and not benched. */
+/** Pets that can take part: a known gender and a saved genome. */
 const usable = $derived(
-  pets.filter(
-    (p) =>
-      lociById.has(p.id) &&
-      (p.gender === Gender.MALE || p.gender === Gender.FEMALE) &&
-      !breedingView.benchedIds.has(p.id),
-  ),
+  pets.filter((p) => lociById.has(p.id) && (p.gender === Gender.MALE || p.gender === Gender.FEMALE)),
 );
 const benched = $derived(pets.filter((p) => breedingView.benchedIds.has(p.id)).length);
 const noGender = $derived(pets.filter((p) => p.gender !== Gender.MALE && p.gender !== Gender.FEMALE).length);
@@ -85,7 +82,25 @@ const noGender = $derived(pets.filter((p) => p.gender !== Gender.MALE && p.gende
 // A gene the table no longer has cannot be weighed or shown.
 const wanted = $derived(new Map([...targets].filter(([gene]) => genes[gene])));
 
+/** Stable slots for this target. The size of the stable is not known, so there is no limit until the player sets one. */
+const slotsBySpecies = $derived(($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>);
+const ownSlots = $derived(slotsBySpecies[species]);
+const room = $derived(ownSlots ?? Infinity);
+function setRoom(input: HTMLInputElement): void {
+  const value = Math.floor(Number(input.value));
+  // An empty field takes the limit away.
+  void settingsActions.update('target.stableSlots', {
+    ...slotsBySpecies,
+    [species]: value >= 2 ? value : undefined,
+  });
+  input.value = value >= 2 ? String(value) : '';
+}
+
 const options = $derived({
+  room,
+  // A benched pet is breeding already: it keeps its place, but is in no new pair.
+  busy: breedingView.benchedIds,
+  pinned: new Set(pets.filter((p) => p.starred).map((p) => p.id)),
   picked: breedingView.guideLine[species],
   first: breedingView.guideFirst[species],
   slots: breedingView.parallelPairs,
@@ -104,6 +119,7 @@ const list = $derived.by(() => {
 const stable = $derived(animals(list));
 const guide = $derived(buildGuide(list, stable, options));
 const line = $derived(guide.line);
+const busyInPlan = $derived(guide.uses.some((u) => breedingView.benchedIds.has(u.member.pet.id)));
 /** Pets that every other cross needs one of: they have all kept genes. */
 const full = $derived(guide.members.filter((m) => m.role === 'line' || m.role === 'spare'));
 const inOthers = $derived(guide.news.length);
@@ -125,6 +141,21 @@ const overview = $derived(
   ),
 );
 
+const usedIds = $derived(new Set(guide.uses.map((u) => u.member.pet.id)));
+const releaseIds = $derived(new Set(guide.releases.map((r) => r.member.pet.id)));
+const planOf = (m: Member) =>
+  usedIds.has(m.pet.id)
+    ? 'Yes'
+    : costly.some((r) => r.member === m)
+      ? 'No room'
+      : releaseIds.has(m.pet.id)
+        ? 'No, can go'
+        : benchedOrStarred(m.pet.id);
+function benchedOrStarred(petId: number): string {
+  if (breedingView.benchedIds.has(petId)) return 'No, benched';
+  return petById.get(petId)?.starred ? 'No, starred' : 'Not known: hidden genes';
+}
+
 const PHASE_NAME: Record<Phase, string> = {
   fix: 'Fix',
   recover: 'Recover',
@@ -144,6 +175,9 @@ const shownPair = $derived(
 let checkId = $state<number | null>(null);
 const checked = $derived(stable.find((p) => p.id === checkId) ?? null);
 const advice = $derived(checked ? foalAdvice(list, checked, stable, options) : null);
+
+/** For a donor, a list of kept genes is long and decides nothing. */
+const compared = $derived(advice?.member.role === 'carrier' || advice?.member.role === 'ready');
 
 function setLine(side: 'sire' | 'dam', value: string): void {
   breedingView.guideLine[species] = { ...breedingView.guideLine[species], [side]: Number(value) || undefined };
@@ -231,11 +265,58 @@ function explain(c: Cross): { why: string; keep: string } {
   };
 }
 
+/** Pets that go at no cost to the target, and those that only the number of slots pushes out. */
+const harmless = $derived(guide.releases.filter((r) => r.lost.length === 0));
+const costly = $derived(guide.releases.filter((r) => r.lost.length > 0));
+const foalSlots = $derived(guide.crosses.filter((c) => c.room.slot).length);
+
+/** Why a pet can go, in one or two sentences. */
+function whyRelease(r: Release): string {
+  const names = `${r.by.slice(0, 3).map(name).join(', ')}${r.by.length > 3 ? ` and ${r.by.length - 3} more` : ''}`;
+  switch (r.reason) {
+    case 'superseded':
+      return `${names} is the same gender and has every target copy it has.`;
+    case 'covered':
+      return `Its new genes (${ids(r.member.news.slice(0, 5))}${r.member.news.length > 5 ? ` and ${r.member.news.length - 5} more` : ''}) are also in ${names}.`;
+    case 'spare':
+      return 'It has every kept gene and nothing new, and no pair needs a stand-in now.';
+    case 'nothing':
+      return 'It has no gene that your line lacks.';
+    default:
+      return `It does not fit in your ${pluralise(room, 'slot')}. No pet that stays has ${ids(r.lost)}.`;
+  }
+}
+
+/** Where a kept foal of a pair goes, so that the stable does not grow. */
+function placeOf(c: Cross): string {
+  const w = c.worker;
+  const go = c.room.release;
+  const slot = go
+    ? `release ${name(go.member)} for it${go.lost.length > 0 ? `, the least useful pet in the plan, though ${ids(go.lost)} go${go.lost.length === 1 ? 'es' : ''} with it` : ''}`
+    : 'it takes one of your free slots';
+  const noSlot = `There is no free slot, so keep only ${aFoal} that can take the place of a pet you have.`;
+  if (c.phase === 'fix') return `A male takes the place of ${name(c.sire)}, a female the place of ${name(c.dam)}.`;
+  if (!w || c.phase === 'spread') return c.room.slot ? `Keep one: ${slot}.` : noSlot;
+  if (c.room.stillFor.length > 0) {
+    const several = c.room.stillFor.length > 1;
+    return `The plan still needs ${name(w)} for ${ids(c.room.stillFor)}, unless the ${foalWord} has ${several ? 'them' : 'it'} too. ${c.room.slot ? `So ${slot}.` : noSlot}`;
+  }
+  if (c.phase === 'bring') return `It takes the place of ${name(w)}, which you can then release.`;
+  const same = `A ${gender(w)} takes the place of ${name(w)}`;
+  return c.room.slot ? `${same}. For a ${w.pet.male ? 'female' : 'male'}, ${slot}.` : `${same}.`;
+}
+
 /** The verdict on a foal, and the reason. */
 const verdict = $derived.by((): [string, string] | null => {
   if (!advice) return null;
   const { member: m, other, genes: about } = advice;
   const left = m.one.length + m.none.length;
+  if (!advice.keep) {
+    return ["Don't keep", advice.release ? whyRelease(advice.release) : 'the plan does not need it.'];
+  }
+  if (guide.uses.some((u) => u.why === 'line' && u.member.pet.id === m.pet.id) && advice.verdict !== 'replaces') {
+    return ['Keep', 'it is in your main line.'];
+  }
   const beside = other ? `${name(other)} has ${other.one.length + other.none.length}` : '';
   switch (advice.verdict) {
     case 'first':
@@ -257,24 +338,21 @@ const verdict = $derived.by((): [string, string] | null => {
       ];
     case 'donor':
       return [
-        'Keep as a donor',
+        'Keep, as a donor',
         `it has ${ids(about)}, which your line lacks, with ${genesText(left)} to recover${other ? `. ${beside}` : ''}.`,
       ];
     case 'spare':
       return [
-        'Spare',
+        'Keep, as a spare',
         `it has every kept gene and nothing new, so it can stand in for ${name(other)} and let you run one more pair.`,
       ];
-    case 'behind':
+    default: {
+      const use = guide.uses.find((u) => u.member.pet.id === m.pet.id);
       return [
-        "Don't keep for this",
-        `it has ${ids(about)}, but ${name(other)} has the same and ${genesText((other?.one.length ?? 0) + (other?.none.length ?? 0))} to recover. This one has ${left}.`,
+        'Keep',
+        use && use.genes.length > 0 ? `the plan counts on it for ${ids(use.genes)}.` : 'the plan counts on it.',
       ];
-    default:
-      return [
-        'Not useful for this target',
-        'it has no gene that your line lacks. If it comes from an introduction, it lost the new gene.',
-      ];
+    }
   }
 });
 </script>
@@ -285,6 +363,17 @@ const verdict = $derived.by((): [string, string] | null => {
       {opened[key] ? 'Show fewer' : `Show all ${count}`}
     </button>
   {/if}
+{/snippet}
+
+{#snippet releaseTable(rows: readonly Release[])}
+  <table class="bg-table">
+    <thead><tr><th>Name</th><th>Why</th></tr></thead>
+    <tbody>
+      {#each rows as r (r.member.pet.id)}
+        <tr data-reason={r.reason}><td>{name(r.member)}</td><td title={r.by.map(name).join(', ')}>{whyRelease(r)}</td></tr>
+      {/each}
+    </tbody>
+  </table>
 {/snippet}
 
 {#if shownPair}
@@ -360,14 +449,40 @@ const verdict = $derived.by((): [string, string] | null => {
             {#each { length: MAX_PARALLEL_PAIRS } as _, i (i)}<option value={i + 1}>{i + 1}</option>{/each}
           </select>
         </label>
+        <label>
+          Stable slots for this target
+          <input
+            class="bg-select bg-slots"
+            type="number"
+            min="2"
+            data-testid="guide-slots"
+            placeholder="no limit"
+            value={ownSlots ?? ''}
+            onchange={(e) => setRoom(e.currentTarget)}
+          />
+        </label>
+        <span data-testid="guide-room">
+          The plan uses <strong>{guide.uses.length}</strong> of your {pluralise(pets.length, 'stabled pet')}{foalSlots > 0 ? ` and ${pluralise(foalSlots, 'slot')} for ${foals}` : ''}{guide.uses.length > room ? `, more than your ${pluralise(room, 'slot')}` : ''}.
+          {harmless.length} can be released.
+        </span>
       </div>
-      {#if guide.crosses.length === 0}
+      {#if ownSlots === undefined}
+        <p class="bg-note">The app does not know the size of your stable. Set the slots you want to give this target, and the plan stays inside them.</p>
+      {/if}
+      {#if guide.crosses.length === 0 && guide.held.length > 0}
+        <p>Every slot is in use, so no new gene is started.</p>
+      {:else if guide.crosses.length === 0 && busyInPlan}
+        <p>The pets the plan needs are benched. Return them in Pairs when they are free again.</p>
+      {:else if guide.crosses.length === 0 && line.sire && line.dam}
+        <p>Nothing to breed: your line has every target gene that your stable can give, or no slot is free for a spare.</p>
+      {:else if guide.crosses.length === 0}
         <p>There is no pair to breed: it takes one male and one female. You have {pluralise(stable.filter((p) => p.male).length, 'usable male')} and {pluralise(stable.filter((p) => !p.male).length, 'usable female')}.</p>
       {:else}
         <p class="bg-note">
           A new gene goes through three phases: bring it in, recover the genes you keep, then fix it. Genes under way
           come first, then new ones with the most points for the fewest genes to recover. Each pet is in one pair only.
-          When {aFoal} is born, add it to your stable and this list moves on.
+          A new gene starts only when the {foalWord} you keep has a slot. When it is born, add it to your stable and
+          this list moves on.
         </p>
         <ol class="bg-pairs">
           {#each guide.crosses as c, i (`${c.sire.pet.id}-${c.dam.pet.id}`)}
@@ -377,6 +492,7 @@ const verdict = $derived.by((): [string, string] | null => {
               <h4>{i + 1}. {name(c.sire)} × {name(c.dam)}</h4>
               <p>{text.why}</p>
               <p><strong>Keep</strong> {text.keep}</p>
+              <p data-testid="guide-place"><strong>Room</strong>: {placeOf(c)}</p>
               <button type="button" class="bg-link" onclick={() => { detail = c; }}>See every gene of this pair</button>
             </li>
           {/each}
@@ -385,20 +501,35 @@ const verdict = $derived.by((): [string, string] | null => {
           {@const extra = guide.spareLine}
           <div class="bg-card" data-testid="guide-more">
             <p>
-              You can breed {breedingView.parallelPairs} pairs at once and this uses {guide.crosses.length}, because each needs a
+              You can breed {breedingView.parallelPairs} pairs at once and this is {guide.crosses.length}. Each one needs a
               partner with all {line.kept.length} kept genes. You have {pluralise(full.filter((m) => m.pet.male).length, 'such male')}
               and {pluralise(full.filter((m) => !m.pet.male).length, 'such female')}.
             </p>
             <p>
-              To run more, breed <strong>{name(extra.sire)} × {name(extra.dam)}</strong> for a round instead. {explain(extra).why}
+              To run more, breed <strong>{name(extra.sire)} × {name(extra.dam)}</strong> for a round instead. {explain(extra).why} {placeOf(extra)}
               <button type="button" class="bg-link" onclick={() => { detail = extra; }}>See every gene of this pair</button>
             </p>
           </div>
         {/if}
       {/if}
+      {#if guide.held.length > 0}
+        <div class="bg-card" data-testid="guide-held">
+          <h4>Held back: no free slot</h4>
+          <ul>
+            {#each guide.held as h (h.gene)}
+              <li>
+                <strong>{id(h.gene)}</strong> ({effect(list[h.gene])}) from {name(h.donor)}: {aFoal} with it needs a slot of its own.
+                {h.frees
+                  ? `Releasing ${name(h.frees.member)} would free one${h.frees.lost.length > 0 ? `, but no other pet in the plan has ${ids(h.frees.lost)}` : ''}.`
+                  : 'No pet in the plan can go, so finish what is under way first.'}
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
       {#if benched > 0 || noGender > 0}
         <p class="bg-note">
-          Left out:{benched > 0 ? ` ${pluralise(benched, 'benched pet')}` : ''}{benched > 0 && noGender > 0 ? ' and' : ''}{noGender > 0 ? ` ${pluralise(noGender, 'pet')} with no recorded gender` : ''}.
+          Left out of the pairs:{benched > 0 ? ` ${pluralise(benched, 'benched pet')}` : ''}{benched > 0 && noGender > 0 ? ' and' : ''}{noGender > 0 ? ` ${pluralise(noGender, 'pet')} with no recorded gender` : ''}.
         </p>
       {/if}
     </section>
@@ -418,9 +549,40 @@ const verdict = $derived.by((): [string, string] | null => {
       {#if advice && verdict}
         <div class="bg-result" data-testid="guide-check-result">
           <p><strong>{verdict[0]}</strong>: {verdict[1]}</p>
-          {#if advice.other && advice.recovered.length > 0}<p>Kept genes fixed here and not in {name(advice.other)}: {ids(advice.recovered)}.</p>{/if}
-          {#if advice.other && advice.behind.length > 0}<p>Kept genes fixed in {name(advice.other)} and not here: {ids(advice.behind)}.</p>{/if}
+          {#if checked && (checked.id === line.sire?.id || checked.id === line.dam?.id) && advice.verdict !== 'replaces'}
+            <!-- The line is what everything else is judged against. -->
+          {:else if advice.unneeded.length > 0}
+            <p><strong>Release instead</strong>:</p>
+            <ul>{#each advice.unneeded as r (r.member.pet.id)}<li>{name(r.member)}. {whyRelease(r)}</li>{/each}</ul>
+          {:else if advice.keep}
+            <p>
+              It makes no pet unnecessary. {advice.makeRoom
+                ? `To make room, release ${name(advice.makeRoom.member)}. ${whyRelease(advice.makeRoom)}`
+                : `The plan now uses ${pluralise(guide.uses.length, 'stabled pet')}${ownSlots === undefined ? '' : ` and has ${pluralise(room, 'slot')}`}.`}
+            </p>
+          {/if}
+          {#if compared && advice.other && advice.recovered.length > 0}<p>Kept genes fixed here and not in {name(advice.other)}: {ids(advice.recovered)}.</p>{/if}
+          {#if compared && advice.other && advice.behind.length > 0}<p>Kept genes fixed in {name(advice.other)} and not here: {ids(advice.behind)}.</p>{/if}
         </div>
+      {/if}
+    </section>
+
+    <section class="bg-card" data-testid="guide-release">
+      <h3>Can be released: {pluralise(harmless.length, 'pet')}</h3>
+      <p class="bg-note">
+        This is for {targetName} only. A pet can matter to you for other reasons, so check before you release it. Your main
+        line, benched pets and starred pets are never listed.
+      </p>
+      {#if harmless.length > 0}
+        <p>You can release all of these. The pets that stay {costly.length > 0 ? 'have every new gene the plan keeps' : 'still have every new gene'}.</p>
+        {@render releaseTable(harmless)}
+      {:else}
+        <p>The plan uses every pet it can judge.</p>
+      {/if}
+      {#if costly.length > 0}
+        <h4>No room for these in {pluralise(room, 'slot')}: {costly.length}</h4>
+        <p>Each has a new gene that no pet in the plan has. Give this target more slots if you want to keep one.</p>
+        {@render releaseTable(costly)}
       {/if}
     </section>
 
@@ -471,13 +633,14 @@ const verdict = $derived.by((): [string, string] | null => {
       <h3>What each stabled pet is for</h3>
       <table class="bg-table">
         <thead>
-          <tr><th>Name</th><th>Role</th><th class="num">Target genes fixed</th><th class="num">To recover, one copy</th><th class="num">To recover, no copy</th><th>New genes it has</th></tr>
+          <tr><th>Name</th><th>Role</th><th>In the plan</th><th class="num">Target genes fixed</th><th class="num">To recover, one copy</th><th class="num">To recover, no copy</th><th>New genes it has</th></tr>
         </thead>
         <tbody>
           {#each overview as m (m.pet.id)}
             <tr data-role={m.role}>
               <td>{name(m)}</td>
               <td>{ROLE_NAME[m.role]}</td>
+              <td>{planOf(m)}</td>
               <td class="num">{fixedCount(m.pet)}</td>
               <td class="num">{m.one.length}</td>
               <td class="num">{m.none.length}</td>
@@ -531,6 +694,7 @@ const verdict = $derived.by((): [string, string] | null => {
     background: var(--bg-primary);
     color: var(--text-primary);
   }
+  .bg-slots { width: 76px; }
   .bg-bar { display: flex; width: 100%; height: 10px; border-radius: var(--radius-sm); overflow: hidden; background: var(--bg-tertiary); }
   .bg-numbers { display: grid; grid-template-columns: repeat(2, auto); gap: var(--space-3xs) var(--space-xl); }
   .bg-dot { display: inline-block; width: 9px; height: 9px; margin-right: var(--space-2xs); border-radius: 50%; background: var(--bg-tertiary); border: 1px solid var(--border-secondary); }
