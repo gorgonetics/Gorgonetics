@@ -201,11 +201,15 @@ async function deleteTarget(): Promise<void> {
 
 // --- Side panel ---
 
-const speciesPets = $derived(
-  $pets.filter((p) => normalizeSpecies(p.species) === species).sort((a, b) => a.name.localeCompare(b.name)),
+/** Only a stabled pet can breed, so only those are offered, as on the Pairs side. */
+const stabledPets = $derived(
+  $pets
+    .filter((p) => p.stabled && normalizeSpecies(p.species) === species)
+    .sort((a, b) => a.name.localeCompare(b.name)),
 );
+const noneStabled = $derived(`No stabled ${capitalize(species)} pets`);
 let compareId = $state<number | null>(null);
-const comparePet = $derived(speciesPets.find((p) => p.id === compareId) ?? null);
+const comparePet = $derived(stabledPets.find((p) => p.id === compareId) ?? null);
 const compareLoci = keyedResource(
   () => comparePet?.id,
   async (id) => (await loadAllPetLoci([id])).get(id) ?? null,
@@ -329,13 +333,13 @@ function effectNote(impact: SlotImpact): string {
           <option value="" disabled>Start from…</option>
           <option value="best">Best genes everywhere</option>
           <option value="empty">Empty</option>
-          {#if speciesPets.length > 0}
-            <optgroup label="One of your pets">
-              {#each speciesPets as pet (pet.id)}
-                <option value={pet.id}>{pet.name}</option>
-              {/each}
-            </optgroup>
-          {/if}
+          <optgroup label="One of your stabled pets">
+            {#each stabledPets as pet (pet.id)}
+              <option value={pet.id}>{pet.name}</option>
+            {:else}
+              <option value="" disabled>{noneStabled}</option>
+            {/each}
+          </optgroup>
         </select>
         <button
           type="button"
@@ -440,8 +444,8 @@ function effectNote(impact: SlotImpact): string {
             value={comparePet?.id ?? ''}
             onchange={(e) => { compareId = Number(e.currentTarget.value) || null; }}
           >
-            <option value="">Compare with a pet…</option>
-            {#each speciesPets as pet (pet.id)}
+            <option value="">{stabledPets.length > 0 ? 'Compare with a stabled pet…' : noneStabled}</option>
+            {#each stabledPets as pet (pet.id)}
               <option value={pet.id}>{pet.name}</option>
             {/each}
           </select>

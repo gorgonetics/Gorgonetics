@@ -3,11 +3,15 @@ import { gotoDestination, waitForPets } from './helpers.js';
 
 // The target genome editor (#674): the Target side of the Breed destination.
 
-async function openTargets(page: Page) {
+async function openTargets(page: Page, species = 'horse') {
   await page.goto('/');
   await waitForPets(page);
+  await showTargets(page, species);
+}
+
+async function showTargets(page: Page, species: string) {
   await gotoDestination(page, 'Breed');
-  await page.locator('[data-testid="breed-species"] [data-species="horse"]').click();
+  await page.locator(`[data-testid="breed-species"] [data-species="${species}"]`).click();
   await page.locator('[data-testid="breed-mode"] [data-mode="target"]').click();
   await expect(page.getByTestId('target-view')).toBeVisible();
 }
@@ -113,6 +117,50 @@ test.describe('Target genome editor', () => {
     await expect(cell(page, '01A2')).toHaveClass(/target-faded/);
     await page.getByTestId('target-attributes').getByRole('button', { name: 'All' }).click();
     await expect(page.locator('.target-faded')).toHaveCount(0);
+  });
+
+  test('works for beewasps: best genes, a bee to start from, and points gained', async ({ page }) => {
+    await openTargets(page, 'beewasp');
+    await createTarget(page, 'Bees');
+    // No beewasp gene belongs to a breed, so there is no scope to pick.
+    await expect(page.getByTestId('target-scope')).toHaveCount(0);
+    await expect(page.getByTestId('target-attributes')).toContainText('Ferocity');
+    await page.getByTestId('target-start').selectOption({ label: 'Sample Fae Bee' });
+    await expect(progress(page)).toHaveText(/^[1-9]\d* of 141/);
+    await page.getByTestId('target-start').selectOption('best');
+    await expect(progress(page)).toHaveText(/^141 of 141/);
+    await page.getByTestId('target-compare').selectOption({ label: 'Sample Fae Bee' });
+    const row = page.locator('[data-testid="target-gains"] [data-attribute="ferocity"] td').first();
+    await expect(row).toHaveText(/^\s*\+\d+\s*$/);
+
+    // Each species keeps its own targets.
+    await page.locator('[data-testid="breed-species"] [data-species="horse"]').click();
+    await expect(page.getByRole('button', { name: 'Create target' })).toBeVisible();
+    await page.locator('[data-testid="breed-species"] [data-species="beewasp"]').click();
+    await expect(progress(page)).toHaveText(/^141 of 141/);
+  });
+
+  test('offers only stabled pets', async ({ page }) => {
+    await page.goto('/');
+    await waitForPets(page);
+    await page
+      .locator('[data-testid="roster"] tbody tr', { hasText: 'Sample Horse' })
+      .getByTestId('pet-edit-btn')
+      .click();
+    const editor = page.getByTestId('pet-editor');
+    await editor.getByRole('button', { name: 'Stabled' }).click();
+    await editor.locator('.btn-primary').click();
+    await expect(editor).not.toBeVisible();
+
+    await showTargets(page, 'horse');
+    await createTarget(page);
+    const start = page.getByTestId('target-start');
+    await expect(start.locator('option', { hasText: 'Roach' })).toHaveCount(1);
+    await expect(start.locator('option', { hasText: 'Sample Horse' })).toHaveCount(0);
+    await expect(page.getByTestId('target-compare').locator('option')).toHaveText([
+      'Compare with a stabled pet…',
+      'Roach',
+    ]);
   });
 
   // The browser build keeps its database in memory, so a page reload starts
