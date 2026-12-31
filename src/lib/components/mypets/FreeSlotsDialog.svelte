@@ -19,8 +19,9 @@
  *    a filter, and the copy has to keep saying so.
  *
  * With an active target genome (#674), what a release costs that target comes
- * first, and the scores only order animals of equal cost. The main line, and
- * benched animals, are never suggested. The number stays the player's: when
+ * first, then how useful the animal is to it as a donor, then Quality. That is
+ * the order of Next steps, from the same `suggestReleases`; the walk here only
+ * prices it. The main line, and benched animals, are never suggested. The number stays the player's: when
  * more spaces are asked for than the plan can spare, the next cheapest animals
  * follow, each with what the target loses.
  *
@@ -35,8 +36,14 @@
  */
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
-import { type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
-import { loadTargetPlan, type TargetCost, type TargetPlan, type TargetRole } from '#lib/services/petTargetService.js';
+import { protectedBestOf, type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
+import {
+  loadTargetPlan,
+  qualityOf,
+  type TargetCost,
+  type TargetPlan,
+  type TargetRole,
+} from '#lib/services/petTargetService.js';
 import { mutations } from '#lib/stores/appearance.js';
 import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings } from '#lib/stores/settings.js';
@@ -74,8 +81,12 @@ let slots = $state(DEFAULT_SLOTS);
  */
 const maxSlots = $derived(Math.max(1, pets.length - MIN_POPULATION));
 const target = $derived(Math.min(maxSlots, Math.max(1, Math.floor(Number(slots) || 1))));
+/** What the species' active target says about the stable; null without one. */
+let aim = $state.raw<(TargetPlan & { name: string }) | null>(null);
 /** Keep the best animal by + Genes and by stats out of the list. */
-let protectBest = $state(true);
+let ownProtect = $state<boolean | null>(null);
+/** With a target this is off until the player asks, so that the list is the one of Next steps. */
+const protectBest = $derived(ownProtect ?? aim === null);
 /** What the release optimises: potential kept, or negatives shed. */
 let mode = $state<'potential' | 'clean'>('potential');
 /**
@@ -93,8 +104,8 @@ const breedLockWeight = $derived(parseBreedLockWeight($settings['quality.breedLo
  */
 const breeds = $derived(species === 'horse' ? BREEDS_BY_SPECIES[species] : undefined);
 let plan = $state<SafeCullSet | null>(null);
-/** What the species' active target says about the stable; null without one. */
-let aim = $state.raw<(TargetPlan & { name: string }) | null>(null);
+/** What each listed release costs the target, given those before it, and what one more would. */
+let targetCosts = $state.raw(new Map<number, TargetCost>());
 let loading = $state(true);
 let failed = $state(false);
 let releasing = $state(false);
@@ -107,7 +118,7 @@ let releaseFailed = $state(false);
  * happens to read.
  */
 const requestKey = $derived(
-  `${species}|${target}|${protectBest}|${mode}|${focusBreed}|${breedLockWeight ?? 'auto'}|${pets.map((p) => p.id).join(',')}`,
+  `${species}|${target}|${ownProtect}|${mode}|${focusBreed}|${breedLockWeight ?? 'auto'}|${pets.map((p) => p.id).join(',')}`,
 );
 
 // The walk re-scores after every removal, so a different target is a
@@ -121,18 +132,22 @@ $effect(() => {
   // loading message. It was computed for different settings, and the footer
   // button reads its list — so keeping it lets a click release the old set.
   plan = null;
-  const request = { species, pets, slots: target, protectBest, mode, focusBreed, breedLockWeight };
+  const request = { species, pets, slots: target, protectBest: ownProtect ?? true, mode, focusBreed, breedLockWeight };
   const options = guideOptions(species, pets);
+  const settingsNow = get(settings);
+  const keepBest = ownProtect ?? false;
   targetEditor
     .settled()
     .then(() => loadTargetPlan(species, pets, options))
     .then(async (found) => {
       // Without the target's plan nothing is suggested: the list could name an animal it needs.
-      const kept = [...(found?.roles ?? [])].filter(([, role]) => !role.cost).map(([id]) => id);
-      const result = await safeCullSet({ ...request, pinned: kept, costFirst: found?.rankOf });
+      const result = found
+        ? await targetSet(found, { ...request, protectBest: keepBest }, settingsNow)
+        : { plan: await safeCullSet(request), costs: new Map() };
       if (!live) return;
       aim = found;
-      plan = result;
+      targetCosts = result.costs;
+      plan = result.plan;
     })
     .catch(() => {
       if (live) failed = true;
@@ -145,27 +160,45 @@ $effect(() => {
   };
 });
 
+/** The list of Next steps for the target, priced by the scores. */
+async function targetSet(
+  found: TargetPlan,
+  request: Parameters<typeof safeCullSet>[0],
+  settingsNow: Record<string, unknown>,
+): Promise<{ plan: SafeCullSet; costs: Map<number, TargetCost> }> {
+  const [quality, best] = await Promise.all([
+    qualityOf(species, request.pets, settingsNow),
+    request.protectBest ? protectedBestOf(species, request.pets) : [],
+  ]);
+  const list = found.suggest(request.slots ?? 0, { quality, except: new Set(best.map((p) => p.id)) });
+  const rows = list.next ? [...list.releases, list.next] : list.releases;
+  const result = await safeCullSet({ ...request, slots: list.releases.length, order: rows.map((r) => r.id) });
+  const never = request.pets.filter(
+    (p) => p.starred || (!found.roles.get(p.id)?.cost && !result.unscored.some((u) => u.id === p.id)),
+  );
+  return {
+    plan: {
+      ...result,
+      next: list.next && result.next,
+      pinned: never,
+      protectedBest: best.filter((p) => !never.includes(p)),
+      atFloor: list.short,
+    },
+    costs: new Map(rows.map(({ id, cost }) => [id, cost])),
+  };
+}
+
 const releases = $derived(plan?.releases ?? []);
 const starred = $derived((plan?.pinned ?? []).filter((p) => p.starred));
 /** The animals kept for the target. One that is only starred has its own line. */
 const keptForTarget = $derived(
   (plan?.pinned ?? []).flatMap((pet) => {
     const role = aim?.roles.get(pet.id);
-    if (!role || role.cost || (role.place === 'out' && pet.starred)) return [];
+    if (!role) return aim && !pet.starred ? [{ pet, label: 'No gender' }] : [];
+    if (role.cost || (role.place === 'out' && pet.starred)) return [];
     return [{ pet, label: keptLabel(pet, role) }];
   }),
 );
-/** What each release costs the target, given those before it in the list, and what one more would. */
-const targetCosts = $derived.by(() => {
-  const costs = new Map<number, TargetCost>();
-  if (!aim || !plan) return costs;
-  const stay = new Set(pets.map((p) => p.id));
-  for (const { pet } of [...plan.releases, ...(plan.next ? [plan.next] : [])]) {
-    costs.set(pet.id, aim.costOf(pet.id, stay));
-    stay.delete(pet.id);
-  }
-  return costs;
-});
 const costOf = (pet: Pet) => targetCosts.get(pet.id) ?? { lost: [], restarts: [], pair: false };
 const targetLost = $derived(releases.flatMap((r) => costOf(r.pet).lost));
 const targetFree = $derived(releases.filter((r) => costWords(costOf(r.pet)).length === 0).length);
@@ -299,6 +332,7 @@ async function release() {
         <span class="slots-note">from {pets.length} stabled</span>
       </div>
       <div class="options-row">
+        {#if !aim}
         <label class="mode">
           <span>Release by</span>
           <select bind:value={mode} data-testid="free-slots-mode" title="Least potential lost: release whatever costs the least breeding capability. Negatives net of cost: rank each animal by what it clears minus what it costs, so a liability-heavy animal can go ahead of a free one.">
@@ -306,8 +340,9 @@ async function release() {
             <option value="clean">negatives cleared, net of cost</option>
           </select>
         </label>
+        {/if}
         <label class="protect">
-          <input type="checkbox" bind:checked={protectBest} data-testid="free-slots-protect" />
+          <input type="checkbox" checked={protectBest} onchange={(e) => { ownProtect = e.currentTarget.checked; }} data-testid="free-slots-protect" />
           <span>Keep my best by + Genes and by stats</span>
         </label>
       </div>
@@ -398,7 +433,7 @@ async function release() {
                 ? `Releasing all of them loses ${pluralise(targetLost.length, 'target gene')}.`
                 : 'No target gene is lost, but the marked ones set you back.'}
             {/if}
-            Those that cost it the least come first.
+            The order is that of Next steps.
           </p>
         {/if}
 

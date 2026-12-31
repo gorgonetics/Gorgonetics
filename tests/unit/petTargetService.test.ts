@@ -97,11 +97,13 @@ describe('roles for the active target', () => {
       cost: { lost: ['01A3'], restarts: [], pair: true },
     });
     expect(plan?.roles.get(pets[3].id)).toEqual({ role: 'none', place: 'go', cost: free });
-    // The cost depends on who is left.
-    const all = pets.map((p) => p.id);
-    expect(plan?.costOf(pets[3].id, all)).toEqual(free);
-    expect(plan?.rankOf(pets[3].id, all)).toEqual([0, 0, 0, 0]);
-    expect(plan?.rankOf(pets[2].id, all).at(-1)).toBe(1);
+    // A stable of five can spare two, and the free ones go first.
+    const list = plan?.suggest(5);
+    expect(list?.releases).toEqual([
+      { id: pets[3].id, cost: free },
+      { id: pets[4].id, cost: free },
+    ]);
+    expect(list?.next).toBeNull();
     // A benched pet is breeding already, so it stays.
     expect(await kept({ busy: new Set([pets[3].id]) })).toContain('Plain');
   });

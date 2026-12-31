@@ -3,24 +3,25 @@
  * and the other way round: a pet's genome as the start of a new target.
  */
 
-import type { Pet } from '#lib/types/index.js';
+import type { Gender, Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import {
   buildGuide,
-  costKey,
   type GuideOptions,
   type PlanPlace,
   planPlaces,
   type Release,
   type Role,
   releaseCost,
+  suggestReleases,
   weighStable,
 } from '#lib/utils/breedingGuide.js';
-import type { Allele } from '#lib/utils/geneticQuality.js';
+import { type Allele, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
 import { animalProgress, type Targets, targetFromPet } from '#lib/utils/targetGenome.js';
 import { getAllAttributeNames, normalizeSpecies } from './configService.js';
 import { getParsedGenesCached, type ParsedGeneRecord } from './geneService.js';
+import { scoreStable } from './geneticQualityService.js';
 import { attributeMagnitudesFor } from './studyService.js';
 import { getActiveTargetGenome } from './targetGenomeService.js';
 
@@ -102,10 +103,15 @@ export interface TargetRole {
 export interface TargetPlan {
   /** The role of each stabled pet of the target's species that can take part. */
   roles: Map<number, TargetRole>;
-  /** What the release of a pet costs when only the pets in `stay` are left. */
-  costOf: (id: number, stay: Iterable<number>) => TargetCost;
-  /** The same as numbers to compare in order. A pet that the plan counts on comes after an equal one that it does not. */
-  rankOf: (id: number, stay: Iterable<number>) => readonly number[];
+  /** Whom to release for a number of spaces, as Next steps lists them. */
+  suggest: (
+    spaces: number,
+    options?: { quality?: ReadonlyMap<number, number>; except?: ReadonlySet<number> },
+  ) => {
+    releases: { id: number; cost: TargetCost }[];
+    next: { id: number; cost: TargetCost } | null;
+    short: Gender[];
+  };
 }
 
 /** The plan of Next steps for the stabled pets of one species. */
@@ -130,26 +136,16 @@ export function targetPlan(input: {
   });
   const guide = buildGuide(list, stable, options);
   const places = planPlaces(guide);
-  const members = new Map(guide.members.map((m) => [m.pet.id, m]));
-  const release = (id: number, stay: Iterable<number>): Release | null => {
-    const member = members.get(id);
-    if (!member) return null;
-    const rest = [...stay].flatMap((other) => members.get(other) ?? []);
-    return releaseCost(member, rest, guide.crosses);
-  };
   const named = (r: Pick<Release, 'lost' | 'restarts' | 'pair'>): TargetCost => ({
     lost: r.lost.map((i) => list[i].gene),
     restarts: r.restarts.map((i) => list[i].gene),
     pair: r.pair !== null,
   });
   const none: TargetCost = { lost: [], restarts: [], pair: false };
-  const costOf: TargetPlan['costOf'] = (id, stay) => {
-    const r = release(id, stay);
-    return r ? named(r) : none;
-  };
+  const row = (r: Release) => ({ id: r.member.pet.id, cost: named(r) });
   const free = new Set(guide.releases.map((r) => r.member.pet.id));
-  const inPlan = new Set(guide.costly.map((r) => r.member.pet.id));
-  const kept = guide.members.map((m) => m.pet.id).filter((id) => !free.has(id));
+  const kept = guide.members.filter((m) => !free.has(m.pet.id));
+  const inPlan = new Map(guide.costly.map(({ member: m }) => [m.pet.id, named(releaseCost(m, kept, guide.crosses))]));
   return {
     roles: new Map(
       guide.members.map(({ pet: { id }, role }) => [
@@ -157,16 +153,33 @@ export function targetPlan(input: {
         {
           role,
           place: places.get(id) ?? 'out',
-          cost: free.has(id) ? none : inPlan.has(id) ? costOf(id, kept) : null,
+          cost: free.has(id) ? none : (inPlan.get(id) ?? null),
         },
       ]),
     ),
-    costOf,
-    rankOf: (id, stay) => {
-      const r = release(id, stay);
-      return [...(r ? costKey(list, r) : [0, 0, 0]), inPlan.has(id) ? 1 : 0];
+    suggest: (spaces, options) => {
+      const { suggested, next, short } = suggestReleases(list, guide, spaces, options);
+      return { releases: suggested.map(row), next: next && row(next), short };
     },
   };
+}
+
+/**
+ * Quality of each stabled pet, for ties in the order of the releases. It reads
+ * the breed settings of the Quality column, so every list gets the same order.
+ */
+export async function qualityOf(
+  species: string,
+  pets: readonly Pet[],
+  settings: Record<string, unknown>,
+): Promise<Map<number, number>> {
+  const { scores } = await scoreStable({
+    species,
+    pets,
+    focusBreed: String(settings['quality.focusBreed'] ?? ''),
+    breedLockWeight: parseBreedLockWeight(settings['quality.breedLockWeight']),
+  });
+  return new Map([...scores].map(([id, score]) => [id, score.atRiskCapability]));
 }
 
 /** `targetPlan` for a species' active target, or null when it has none. */

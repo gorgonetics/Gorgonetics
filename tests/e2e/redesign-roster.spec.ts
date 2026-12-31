@@ -150,7 +150,8 @@ test.describe('My Pets and the active target', () => {
     await aim(page, { '04A1': 'R', '04A2': 'D' });
     await page.getByTestId('mypets-free-slots').click();
     await page.getByTestId('free-slots-count').fill('3');
-    await page.getByTestId('free-slots-protect').uncheck();
+    // With a target it is off until the player asks, as Next steps has no such rule.
+    await expect(page.getByTestId('free-slots-protect')).not.toBeChecked();
     await expect(list).toContainText('Twin');
     await expect(list).not.toContainText('Keeper');
     const kept = page.getByTestId('free-slots-target');

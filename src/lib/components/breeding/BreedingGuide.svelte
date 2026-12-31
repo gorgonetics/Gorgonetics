@@ -11,7 +11,9 @@ import StatusPane from '#lib/components/shared/StatusPane.svelte';
 import { getAllAttributes } from '#lib/services/configService.js';
 import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { localPetsRevision } from '#lib/services/petService.js';
+import { qualityOf } from '#lib/services/petTargetService.js';
 import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
+import { settings } from '#lib/stores/settings.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import {
@@ -31,6 +33,7 @@ import {
   ROLE_NAME,
   ROLES,
   recoveryCost,
+  suggestReleases,
   weighStable,
 } from '#lib/utils/breedingGuide.js';
 import { effectText, percent, rounded, targetEffect } from '#lib/utils/foalOutlook.js';
@@ -121,12 +124,21 @@ const overview = $derived(
 );
 
 const releaseIds = $derived(new Set(guide.releases.map((r) => r.member.pet.id)));
-/** Everyone that can make room, the cheapest for the target first. */
-const ranking = $derived([...guide.releases, ...guide.costly]);
 /** Empty spaces the player wants to make. Each pair to breed now needs one for its foal. */
 let ownSpaces = $state<number | null>(null);
 const spaces = $derived(Math.max(0, Math.floor(ownSpaces ?? guide.crosses.length)));
-const suggested = $derived(ranking.slice(0, spaces));
+/** Only for ties, so the list does not wait for it. */
+const quality = keyedResource(
+  () =>
+    pets.length > 0
+      ? `${species}|${localPetsRevision()}|${$settings['quality.focusBreed']}|${$settings['quality.breedLockWeight']}|${pets.map((p) => p.id).join(',')}`
+      : null,
+  () => qualityOf(species, pets, $settings),
+);
+const makeRoom = $derived(suggestReleases(list, guide, spaces, { quality: quality.value ?? undefined }));
+const suggested = $derived(makeRoom.suggested);
+/** Everyone that can make room, the cheapest for the target first. */
+const ranking = $derived([...suggested, ...makeRoom.after]);
 const suggestedLost = $derived(suggested.flatMap((r) => r.lost));
 const places = $derived(planPlaces(guide));
 const PLACE_TEXT = { used: 'Yes', go: 'No, can go', better: 'Better than your line' };
@@ -623,7 +635,7 @@ const verdict = $derived.by((): [string, string] | null => {
         <p>Nobody can be released: all are in your main line, starred, benched, or hide a gene that decides.</p>
       {:else}
         <p data-testid="guide-release-sum">
-          {#if suggested.length < spaces}Only {pluralise(suggested.length, 'pet')} can go. {/if}{#if suggested.length > 0}{suggestedLost.length > 0
+          {#if suggested.length < spaces}Only {pluralise(suggested.length, 'pet')} can go{makeRoom.short.length > 0 ? ', so that enough males and females stay for the pairs' : ', because the smallest stable to judge has 3'}. {/if}{#if suggested.length > 0}{suggestedLost.length > 0
               ? `Releasing these ${suggested.length} loses ${pluralise(suggestedLost.length, 'target gene')}: ${ids(suggestedLost)}.`
               : `Releasing ${suggested.length === 1 ? 'this one' : `these ${suggested.length}`} loses no target gene.`}{/if}
         </p>

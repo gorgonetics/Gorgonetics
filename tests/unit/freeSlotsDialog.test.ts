@@ -1,12 +1,14 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import BreedingGuide from '#lib/components/breeding/BreedingGuide.svelte';
 import FreeSlotsDialog from '#lib/components/mypets/FreeSlotsDialog.svelte';
 import { closeDatabase, getDb, initDatabase } from '#lib/services/database.js';
 import * as geneService from '#lib/services/geneService.js';
 import { runMigrations } from '#lib/services/migrationService.js';
 import * as petService from '#lib/services/petService.js';
+import { attributeMagnitudesFor } from '#lib/services/studyService.js';
 import { createTargetGenome, setActiveTargetGenome } from '#lib/services/targetGenomeService.js';
-import { Gender, type Pet } from '#lib/types/index.js';
+import { Gender, GeneType, type Pet } from '#lib/types/index.js';
 
 /**
  * The free-up-slots dialog.
@@ -459,8 +461,6 @@ describe('with an active target genome', () => {
   };
   const open = async (pets: Pet[], count = 6) => {
     const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
-    // The donor could be kept as the best of the stable, and the test is about its cost.
-    await fireEvent.click(container.querySelector('[data-testid="free-slots-protect"]') as HTMLElement);
     await fireEvent.input(container.querySelector('[data-testid="free-slots-count"]') as HTMLElement, {
       target: { value: String(count) },
     });
@@ -497,6 +497,53 @@ describe('with an active target genome', () => {
     expect(listed[1]).toContain('breaks a pair');
     expect(read('free-slots-target-verdict')).toContain('1 of these 2 costs nothing');
     expect(read('free-slots-target-verdict')).toContain('Releasing all of them loses 1 target gene');
+  });
+
+  it('names the same pets in the same order as Next steps, for any number of spaces', async () => {
+    // Most of these are equal, so every tie-break counts. The starred one is in neither list.
+    const pets = (await stableWithDonor()).map((p) => (p.name === 'Dup2' ? { ...p, starred: true } : p));
+    pets.push(await upload('Extra', Gender.FEMALE, 'xDD'), await upload('Carrier', Gender.FEMALE, 'xxD'));
+    await aim(true);
+    const genes = await geneService.getParsedGenesCached('beewasp');
+    const { container: next } = render(BreedingGuide, {
+      species: 'beewasp',
+      targetName: 'Base',
+      genes,
+      scope: ['01A1', '01A2'],
+      targets: new Map([
+        ['01A1', GeneType.RECESSIVE],
+        ['01A2', GeneType.RECESSIVE],
+      ]),
+      magnitudes: await attributeMagnitudesFor('beewasp'),
+      sizesLoading: false,
+      // Another order of the same pets must not matter.
+      pets: [...pets].reverse(),
+    } as never);
+    const spaces = await waitFor(() => {
+      const input = next.querySelector('[data-testid="guide-spaces"]');
+      expect(input).toBeTruthy();
+      return input as HTMLInputElement;
+    });
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    const count = container.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement;
+    const seen = new Set<string>();
+    for (let n = 1; n <= pets.length; n++) {
+      await fireEvent.change(spaces, { target: { value: String(n) } });
+      await fireEvent.input(count, { target: { value: String(n) } });
+      await waitFor(() => {
+        const inDialog = [...container.querySelectorAll('[data-testid="free-slots-list"] .who')].map(
+          (e) => e.textContent,
+        );
+        const inSteps = [...next.querySelectorAll('[data-testid="guide-release"] tbody tr')].map(
+          (tr) => tr.children[1].textContent,
+        );
+        expect(inDialog.length).toBeGreaterThan(0);
+        expect(inDialog).toEqual(inSteps);
+        seen.add(inDialog.join());
+      });
+    }
+    expect(seen.size).toBeGreaterThan(3);
+    expect([...seen].join()).not.toContain('Dup2');
   });
 
   it('is as before when the target is not active', async () => {

@@ -37,7 +37,7 @@ import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import { lowerValues } from '#lib/utils/foalOutlook.js';
-import type { Allele } from '#lib/utils/geneticQuality.js';
+import { type Allele, MIN_POPULATION } from '#lib/utils/geneticQuality.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
 import { pluralise } from '#lib/utils/string.js';
 import { geneWorth, type Targets, targetCopies } from '#lib/utils/targetGenome.js';
@@ -708,6 +708,86 @@ const bestHolders = (indexes: readonly number[], among: readonly Member[]): Memb
     indexes.map((i) => among.filter((o) => holds(o, i)).reduce((a, b) => (recoveryCost(b) < recoveryCost(a) ? b : a))),
   ),
 ];
+
+/** What the stable suggests to release for a number of spaces. */
+export interface ReleaseList {
+  /** In this order: each cost is what is lost when all before it have gone. */
+  suggested: Release[];
+  /** Everyone else that could go, in the order that follows. */
+  after: Release[];
+  /** The one that one more space would take, or null when nobody else may go. */
+  next: Release | null;
+  /** Genders that keep more animals out of the list, so that enough pairs stay possible. */
+  short: Gender[];
+}
+
+/**
+ * Whom to release to make a number of spaces. Next steps and "Free up slots"
+ * both use this, so they name the same animals in the same order: the lowest
+ * cost to the target first, then the animal that is less useful to it as a
+ * donor, then the lower Quality.
+ *
+ * The spaces are for foals, and each foal needs a male and a female, so a
+ * gender keeps as many animals as pairs that the stable can form afterwards,
+ * up to one pair for each space.
+ */
+export function suggestReleases(
+  genes: readonly GuideGene[],
+  guide: Guide,
+  spaces: number,
+  options: {
+    /** Quality by animal id. */
+    quality?: ReadonlyMap<number, number>;
+    /** Animals not to suggest, besides those that the guide never releases. */
+    except?: ReadonlySet<number>;
+  } = {},
+): ReleaseList {
+  const { quality, except } = options;
+  const count = Math.max(0, Math.min(Math.floor(spaces), guide.members.length - MIN_POPULATION));
+  const floor = Math.floor(Math.min(count, (guide.members.length - count) / 2));
+  const free = new Map(guide.releases.map((x) => [x.member, x]));
+  let rest: Member[] = guide.members;
+  let able = [...guide.releases, ...guide.costly].map((x) => x.member).filter((m) => !except?.has(m.pet.id));
+  const held = (m: Member) => rest.filter((o) => o.pet.male === m.pet.male).length <= floor;
+  /** What decides, the lowest first. */
+  const key = ({ member: m, ...cost }: Release) => [
+    ...costKey(genes, cost),
+    free.has(m) ? 0 : 1,
+    // An animal that can stand in for the line goes after those that cannot.
+    m.role === 'spare' ? 1 : 0,
+    free.get(m)?.reason === 'superseded' ? 0 : 1,
+    -recoveryCost(m),
+    quality?.get(m.pet.id) ?? 0,
+    m.pet.id,
+  ];
+  const pick = (among: readonly Member[]): Release | null =>
+    among
+      .map((m) => releaseCost(m, rest, guide.crosses))
+      .map((cost) => ({ cost, key: key(cost) }))
+      .sort((a, b) => compareCost(a.key, b.key))[0]?.cost ?? null;
+  const take = (list: Release[], cost: Release) => {
+    const m = cost.member;
+    const plain = free.get(m);
+    // The reason the guide gives holds while the animals it names are there.
+    const holdsTrue = plain && costWords(cost).length === 0 && plain.by.every((o) => rest.includes(o));
+    list.push(holdsTrue ? plain : cost);
+    rest = rest.filter((o) => o !== m);
+    able = able.filter((o) => o !== m);
+  };
+  const suggested: Release[] = [];
+  while (suggested.length < count) {
+    const best = pick(able.filter((m) => !held(m)));
+    if (!best) break;
+    take(suggested, best);
+  }
+  const next = rest.length > MIN_POPULATION ? pick(able.filter((m) => !held(m))) : null;
+  const short = [true, false]
+    .filter((male) => able.some((m) => m.pet.male === male && held(m)))
+    .map((male) => (male ? Gender.MALE : Gender.FEMALE));
+  const after: Release[] = [];
+  for (let best = pick(able); best; best = pick(able)) take(after, best);
+  return { suggested, after, next, short };
+}
 
 /** Why an animal the plan does not count on can go. */
 function releaseOf(m: Member, stay: readonly Member[]): Release {

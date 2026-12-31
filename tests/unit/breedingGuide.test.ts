@@ -12,6 +12,7 @@ import {
   guidePet,
   pickLine,
   planPlaces,
+  suggestReleases,
 } from '#lib/utils/breedingGuide.js';
 
 // Four genes on chromosome 1 and three on chromosome 2, the last ones worth more.
@@ -316,6 +317,54 @@ describe('making room', () => {
     expect([line.keep, line.verdict]).toEqual([true, 'replaces']);
     // The old line animal stays as a spare.
     expect(ids(line.unneeded)).toEqual([3]);
+  });
+});
+
+describe('suggestReleases', () => {
+  const LINE = { picked: { sire: 1, dam: 2 } };
+  const suggest = (pets: GuidePet[], spaces: number, options = {}) =>
+    suggestReleases(GENES, guide(pets, LINE), spaces, options);
+  const ids = (list: { member: { pet: GuidePet } }[]) => list.map((r) => r.member.pet.id);
+
+  it('orders by cost, then by use as a donor, then by Quality', () => {
+    const pets = [
+      SIRE,
+      DAM,
+      pet(3, 'f', '2220010'), // the plan's donor
+      pet(4, 'f', '2100010'), // the same gene, more to recover
+      pet(5, 'm', '0000000'),
+      pet(6, 'm', '0000000'), // equal to 5
+      pet(7, 'm', '2222000'), // a spare for the line
+    ];
+    const order = (quality: Map<number, number>) => {
+      const { suggested, after } = suggest(pets, 4, { quality });
+      return ids([...suggested, ...after]);
+    };
+    expect(
+      order(
+        new Map([
+          [5, 1],
+          [6, 2],
+        ]),
+      ),
+    ).toEqual([5, 6, 4, 7, 3]);
+    expect(
+      order(
+        new Map([
+          [5, 2],
+          [6, 1],
+        ]),
+      ),
+    ).toEqual([6, 5, 4, 7, 3]);
+  });
+
+  it('keeps enough of each gender for the pairs the spaces are for', () => {
+    const males = [3, 4, 5, 6, 7].map((id) => pet(id, 'm', '0000000'));
+    const { suggested, short, next } = suggest([SIRE, DAM, pet(8, 'f', '0000000'), ...males], 3);
+    // Five stay, so two pairs are possible, and both females are needed for them.
+    expect(ids(suggested)).toEqual([3, 4, 5]);
+    expect(short).toEqual(['Female']);
+    expect(next?.member.pet.male).toBe(true);
   });
 });
 

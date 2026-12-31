@@ -15,6 +15,8 @@ const GENOMES = new Map([
   [3, genome(R, x, D)], // Clover, female
   [4, genome(D, D, R)], // Daisy, female
   [5, genome(R, R, R)], // Elm, no usable gender
+  [6, genome(D, D, D)], // Fir and Gum, only in the test of the releases
+  [7, genome(D, D, D)],
 ]);
 
 vi.mock('#lib/utils/petLoci.js', async (importOriginal) => ({
@@ -168,22 +170,23 @@ describe('BreedingGuide', () => {
   });
 
   it('asks for a space for each pair, and says what more spaces would cost', async () => {
-    await show();
+    // Three pets always stay, so it takes six that can breed to release three.
+    await show([...PETS, pet(6, 'Fir', 'Male'), { ...pet(7, 'Gum', 'Female'), starred: true }]);
     const pairs = crosses().length;
     expect(text('guide-room')).toContain(`${pairs} empty space`);
-    expect(text('guide-room')).toContain('The plan counts on 3 of your 5 stabled pets');
+    expect(text('guide-room')).toContain('The plan counts on 3 of your 7 stabled pets');
     const spaces = screen.getByTestId('guide-spaces') as HTMLInputElement;
     expect(spaces.value).toBe(String(pairs));
     const rows = () =>
       [...screen.getByTestId('guide-release').querySelectorAll('tbody tr')].map((tr) => tr.textContent);
-    await fireEvent.change(spaces, { target: { value: '2' } });
-    // The plan keeps its size. The second one is the only pet with 02A1.
-    expect(text('guide-room')).toContain('The plan counts on 3 of your 5 stabled pets');
-    expect(rows()).toHaveLength(2);
-    expect(rows()[1]).toMatch(/^2 ?Daisy.*loses 1 target gene.*no other pet has: 02A1/);
-    expect(text('guide-release-sum')).toContain('Releasing these 2 loses 1 target gene: 02A1');
+    await fireEvent.change(spaces, { target: { value: '3' } });
+    // The plan keeps its size. The third one is the only pet with 02A1.
+    expect(text('guide-room')).toContain('The plan counts on 3 of your 7 stabled pets');
+    expect(rows()).toHaveLength(3);
+    expect(rows()[2]).toMatch(/^3 ?Daisy.*loses 1 target gene.*no other pet has: 02A1/);
+    expect(text('guide-release-sum')).toContain('Releasing these 3 loses 1 target gene: 02A1');
     await fireEvent.change(spaces, { target: { value: '5' } });
-    expect(text('guide-release-sum')).toContain('Only 2 pets can go');
+    expect(text('guide-release-sum')).toContain('Only 3 pets can go');
   });
 
   it('says so when nothing is stabled, or no gene is set', async () => {
