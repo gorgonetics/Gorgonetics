@@ -45,6 +45,8 @@ interface Props {
   magnitudes: AttributeMagnitudes;
   /** The effect sizes are still being read, so points are not known yet. */
   sizesLoading: boolean;
+  /** The effect sizes could not be read. */
+  sizesFailed?: boolean;
   /** The stabled pets of the species, and their genomes. */
   pets: readonly Pet[];
   lociById: ReadonlyMap<number, PetLoci>;
@@ -67,6 +69,7 @@ const {
   targets,
   magnitudes,
   sizesLoading,
+  sizesFailed = false,
   pets,
   lociById,
   sireId,
@@ -266,6 +269,7 @@ const arrow = (value: number) => (signed(value) === '0' ? '=' : value > 0 ? '▲
         {#if sizesLoading}
           <p class="pp-note">Reading effect sizes…</p>
         {:else}
+          {#if sizesFailed}<p class="pp-note" role="alert">Could not load the effect sizes, so no effect here is measured.</p>{/if}
           <table class="pp-table">
             <thead>
               <tr>

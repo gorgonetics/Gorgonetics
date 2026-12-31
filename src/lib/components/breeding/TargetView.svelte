@@ -399,6 +399,7 @@ function effectNote(impact: SlotImpact): string {
         magnitudes={scoring}
         targetName={target.name}
         sizesLoading={sizes.loading}
+        sizesFailed={Boolean(sizes.error)}
         pets={stabledPets}
       />
     {:else}

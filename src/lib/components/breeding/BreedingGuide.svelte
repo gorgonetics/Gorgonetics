@@ -50,11 +50,23 @@ interface Props {
   magnitudes: AttributeMagnitudes;
   /** The effect sizes are still being read, so nothing can be ordered yet. */
   sizesLoading: boolean;
+  /** The effect sizes could not be read, so every effect counts the same. */
+  sizesFailed?: boolean;
   /** The stabled pets of the species. */
   pets: readonly Pet[];
 }
 
-const { species, targetName, genes, scope, targets, magnitudes, sizesLoading, pets }: Props = $props();
+const {
+  species,
+  targetName,
+  genes,
+  scope,
+  targets,
+  magnitudes,
+  sizesLoading,
+  sizesFailed = false,
+  pets,
+}: Props = $props();
 
 /** Rows drawn before "Show all". */
 const ROWS = 10;
@@ -150,7 +162,9 @@ const planOf = (m: Member) =>
       ? 'No room'
       : releaseIds.has(m.pet.id)
         ? 'No, can go'
-        : benchedOrStarred(m.pet.id);
+        : guide.upgrades.some((u) => u.member === m)
+          ? 'Better than your line'
+          : benchedOrStarred(m.pet.id);
 function benchedOrStarred(petId: number): string {
   if (breedingView.benchedIds.has(petId)) return 'No, benched';
   return petById.get(petId)?.starred ? 'No, starred' : 'Not known: hidden genes';
@@ -166,11 +180,17 @@ const PHASE_NAME: Record<Phase, string> = {
 };
 
 let opened = $state<Record<string, boolean>>({});
-let detail = $state<Cross | null>(null);
-/** The open pair, unless one of its animals has left the stable. */
+/** The open pair. A cross names genes by their place in the target it was made for. */
+let detail = $state.raw<{ cross: Cross; targets: Targets } | null>(null);
+/** Nothing once the target has changed or one of the pair has left the stable. */
 const shownPair = $derived(
-  detail && lociById.has(detail.sire.pet.id) && lociById.has(detail.dam.pet.id) ? detail : null,
+  detail?.targets === targets && lociById.has(detail.cross.sire.pet.id) && lociById.has(detail.cross.dam.pet.id)
+    ? detail.cross
+    : null,
 );
+const openPair = (cross: Cross) => {
+  detail = { cross, targets };
+};
 
 let checkId = $state<number | null>(null);
 const checked = $derived(stable.find((p) => p.id === checkId) ?? null);
@@ -208,6 +228,29 @@ function byChromosome(indexes: readonly number[]): string {
   return [...counts].map(([chromosome, n]) => `chromosome ${Number(chromosome)}: ${n}`).join(', ');
 }
 
+/** The best of each gender. */
+const upgrades = $derived(
+  guide.upgrades.filter((u, i, all) => all.findIndex((o) => o.member.pet.male === u.member.pet.male) === i),
+);
+
+/** Genders that the plan has no spare line animal of. */
+const spareSexes = $derived(
+  (['male', 'female'] as const).filter(
+    (sex) => !guide.members.some((m) => m.role === 'spare' && gender(m) === sex && !releaseIds.has(m.pet.id)),
+  ),
+);
+/** Open genes that only one parent of a line pair has: a foal in its place must have them too. */
+function onlyParent(c: Cross): string {
+  const parts = [
+    [c.sire, c.dam],
+    [c.dam, c.sire],
+  ].flatMap(([own, other]) => {
+    const only = line.open.filter((i) => own.pet.copies[i] && !other.pet.copies[i]);
+    return only.length > 0 ? [`for a ${gender(own)} also ${ids(only)}, which only ${name(own)} has`] : [];
+  });
+  return parts.length > 0 ? `, ${parts.join(', and ')}` : '';
+}
+
 /** What a cross is for, and which foal to keep, in numbers. */
 function explain(c: Cross): { why: string; keep: string } {
   const w = c.worker;
@@ -228,7 +271,9 @@ function explain(c: Cross): { why: string; keep: string } {
         (line.open.length > 0
           ? ` The line has ${line.open.length} more target genes that are not fixed in both. An average ${foalWord} has ${rounded(averageFixed(a, b))} genes fixed, against ${fixedCount(a)} in ${name(c.sire)} and ${fixedCount(b)} in ${name(c.dam)}.`
           : ''),
-      keep: `the ${foals} with the most fixed genes, first of the gender you have fewer spares of.`,
+      keep: c.room.slot
+        ? `${spareSexes.length === 1 ? `a ${spareSexes[0]} ${foalWord}, because you have a spare ${spareSexes[0] === 'male' ? 'female' : 'male'} already. The more fixed genes, the better` : `the ${foalWord} with the most fixed genes`}.`
+        : `${aFoal} that has more target genes fixed than the parent of its gender${onlyParent(c)}.`,
     };
   }
   if (!w) return { why: '', keep: '' };
@@ -295,14 +340,31 @@ function placeOf(c: Cross): string {
     ? `release ${name(go.member)} for it${go.lost.length > 0 ? `, the least useful pet in the plan, though ${ids(go.lost)} go${go.lost.length === 1 ? 'es' : ''} with it` : ''}`
     : 'it takes one of your free slots';
   const noSlot = `There is no free slot, so keep only ${aFoal} that can take the place of a pet you have.`;
-  if (c.phase === 'fix') return `A male takes the place of ${name(c.sire)}, a female the place of ${name(c.dam)}.`;
+  if (c.phase === 'fix') {
+    if (c.room.stillFor.length === 0) {
+      return `A male takes the place of ${name(c.sire)}, a female the place of ${name(c.dam)}.`;
+    }
+    return [c.sire, c.dam]
+      .map((m) => {
+        const needed = c.room.stillFor.filter((i) => m.pet.copies[i]);
+        if (needed.length === 0) return `A ${gender(m)} takes the place of ${name(m)}.`;
+        const it = needed.length > 1 ? 'them' : 'it';
+        return `The plan still needs ${name(m)} for ${ids(needed)}, so a ${gender(m)} takes its place only if it has ${it} too. If not, ${c.room.slot ? slot : 'there is no free slot for it'}.`;
+      })
+      .join(' ');
+  }
+  if (c.phase === 'line' && !c.room.slot) return `It takes the place of the parent of its gender, so it needs no slot.`;
   if (!w || c.phase === 'spread') return c.room.slot ? `Keep one: ${slot}.` : noSlot;
   if (c.room.stillFor.length > 0) {
     const several = c.room.stillFor.length > 1;
     return `The plan still needs ${name(w)} for ${ids(c.room.stillFor)}, unless the ${foalWord} has ${several ? 'them' : 'it'} too. ${c.room.slot ? `So ${slot}.` : noSlot}`;
   }
-  if (c.phase === 'bring') return `It takes the place of ${name(w)}, which you can then release.`;
   const same = `A ${gender(w)} takes the place of ${name(w)}`;
+  if (c.phase === 'bring') {
+    if (line.sire && line.dam) return `It takes the place of ${name(w)}, which you can then release.`;
+    // A line of one animal has no other partner.
+    return `${same}. For a ${w.pet.male ? 'female' : 'male'}, ${c.room.slot ? slot : 'there is no free slot'}, and ${name(w)} stays: your line needs a ${gender(w)} to breed with.`;
+  }
   return c.room.slot ? `${same}. For a ${w.pet.male ? 'female' : 'male'}, ${slot}.` : `${same}.`;
 }
 
@@ -344,7 +406,7 @@ const verdict = $derived.by((): [string, string] | null => {
     case 'spare':
       return [
         'Keep, as a spare',
-        `it has every kept gene and nothing new, so it can stand in for ${name(other)} and let you run one more pair.`,
+        `it has every kept gene and nothing new, so it can stand in for ${other ? name(other) : 'your line'} and let you run one more pair.`,
       ];
     default: {
       const use = guide.uses.find((u) => u.member.pet.id === m.pet.id);
@@ -385,6 +447,7 @@ const verdict = $derived.by((): [string, string] | null => {
     {targets}
     {magnitudes}
     {sizesLoading}
+    {sizesFailed}
     {pets}
     {lociById}
     sireId={shownPair.sire.pet.id}
@@ -409,6 +472,11 @@ const verdict = $derived.by((): [string, string] | null => {
   {:else if lociRes.loading || !lociRes.value || sizesLoading}
     <StatusPane variant="loading" body="Reading your stable…" />
   {:else}
+    {#if sizesFailed}
+      <p class="banner banner-error" role="alert" data-testid="guide-sizes-failed">
+        Could not load the effect sizes, so every gene counts the same here. Do not release pets on this order.
+      </p>
+    {/if}
     <section class="bg-card" data-testid="guide-standing">
       <h3>Your main line against {targetName}</h3>
       <div class="bg-head">
@@ -438,6 +506,13 @@ const verdict = $derived.by((): [string, string] | null => {
         <li data-count="missing"><span class="bg-dot"></span><strong>{guide.missing.length}</strong> are in none of your stabled pets</li>
         {#if guide.hidden.length > 0}<li data-count="hidden"><span class="bg-dot"></span><strong>{guide.hidden.length}</strong> cannot be told, because a genome hides them</li>{/if}
       </ul>
+      {#each upgrades as u (u.member.pet.id)}
+        <p data-testid="guide-upgrade">
+          <strong>{name(u.member)}</strong> is a better line animal than {name(u.over)}: it has every kept gene, and target
+          genes worth more are fixed.
+          <button type="button" class="bg-link" onclick={() => setLine(u.member.pet.male ? 'sire' : 'dam', String(u.member.pet.id))}>Use it in your line</button>
+        </p>
+      {/each}
     </section>
 
     <section class="bg-section" data-testid="guide-breed-now">
@@ -493,7 +568,7 @@ const verdict = $derived.by((): [string, string] | null => {
               <p>{text.why}</p>
               <p><strong>Keep</strong> {text.keep}</p>
               <p data-testid="guide-place"><strong>Room</strong>: {placeOf(c)}</p>
-              <button type="button" class="bg-link" onclick={() => { detail = c; }}>See every gene of this pair</button>
+              <button type="button" class="bg-link" onclick={() => openPair(c)}>See every gene of this pair</button>
             </li>
           {/each}
         </ol>
@@ -507,7 +582,7 @@ const verdict = $derived.by((): [string, string] | null => {
             </p>
             <p>
               To run more, breed <strong>{name(extra.sire)} × {name(extra.dam)}</strong> for a round instead. {explain(extra).why} {placeOf(extra)}
-              <button type="button" class="bg-link" onclick={() => { detail = extra; }}>See every gene of this pair</button>
+              <button type="button" class="bg-link" onclick={() => openPair(extra)}>See every gene of this pair</button>
             </p>
           </div>
         {/if}

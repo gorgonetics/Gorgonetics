@@ -59,8 +59,8 @@ const gene = {
 // Only the first gene has a measured size.
 const SIZES: AttributeMagnitudes = { points: new Map([['01A1:recessive', 8]]), coverage: new Map() };
 
-async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R]))) {
-  render(BreedingGuide, {
+async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R])), props = {}) {
+  const view = render(BreedingGuide, {
     species: 'beewasp',
     targetName: 'Perfect',
     genes: Object.fromEntries(IDS.map((id) => [id, gene])),
@@ -69,8 +69,10 @@ async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R]))) {
     magnitudes: SIZES,
     sizesLoading: false,
     pets,
+    ...props,
   } as never);
   if (pets.length > 0 && targets.size > 0) await waitFor(() => screen.getByTestId('guide-standing'));
+  return view;
 }
 
 const text = (id: string) => (screen.getByTestId(id).textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -115,6 +117,31 @@ describe('BreedingGuide', () => {
     expect(text('progress-summary')).toContain('Target genes, out of 3');
     await fireEvent.click(screen.getByTestId('progress-back'));
     expect(screen.getByTestId('guide-breed-now')).toBeTruthy();
+  });
+
+  it('closes the open pair when the target changes', async () => {
+    const view = await show();
+    await fireEvent.click(screen.getAllByRole('button', { name: 'See every gene of this pair' })[0]);
+    expect(screen.getByTestId('pair-progress')).toBeTruthy();
+    // The pair is about the second gene, and the next target has only one.
+    await view.rerender({ targets: new Map([['01A1', R]]) } as never);
+    expect(screen.queryByTestId('pair-progress')).toBeNull();
+    expect(text('guide-standing')).toContain('of 1 target genes');
+  });
+
+  it('warns when the effect sizes could not be read', async () => {
+    await show(PETS, undefined, { sizesFailed: true });
+    expect(text('guide-sizes-failed')).toContain('Could not load the effect sizes');
+  });
+
+  it('offers a better animal than the one the player picked', async () => {
+    breedingView.guideLine = { beewasp: { sire: 2, dam: 4 } };
+    await show([PETS[0], PETS[1], PETS[3], pet(5, 'Elm', 'Male')]);
+    expect(text('guide-upgrade')).toContain('Elm is a better line animal than Birch');
+    expect(text('guide-release')).not.toContain('Elm');
+    await fireEvent.click(screen.getByRole('button', { name: 'Use it in your line' }));
+    expect(breedingView.guideLine.beewasp).toEqual({ sire: 5, dam: 4 });
+    expect(screen.queryByTestId('guide-upgrade')).toBeNull();
   });
 
   it('fixes a gene that both line animals carry first', async () => {

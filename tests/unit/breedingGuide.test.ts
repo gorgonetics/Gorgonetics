@@ -286,6 +286,128 @@ describe('a stable with limited space', () => {
     expect([worse.keep, worse.release?.reason, worse.unneeded]).toEqual([false, 'superseded', []]);
     const line = judge(pet(9, 'f', '2222200'), carrier);
     expect([line.keep, line.verdict]).toEqual([true, 'replaces']);
-    expect(ids(line.unneeded)).toContain(2);
+    // The old line animal stays as a spare while there is a slot for it.
+    expect(ids(line.unneeded)).toEqual([3]);
+    const full = foalAdvice(GENES, pet(9, 'f', '2222200'), [SIRE, DAM, pet(9, 'f', '2222200')], { ...LINE, room: 2 });
+    expect(ids(full.unneeded)).toEqual([2]);
+  });
+});
+
+describe('advice that must not cost a pet or a gene', () => {
+  const LINE = { picked: { sire: 1, dam: 2 } };
+  const released = (pets: GuidePet[], options = {}) => guide(pets, options).releases.map((r) => r.member.pet.id);
+
+  it('keeps both parents of a second fix pair', () => {
+    const pets = [
+      SIRE,
+      DAM,
+      pet(3, 'm', '2222110'),
+      pet(4, 'm', '2222100'),
+      pet(5, 'f', '2222010'),
+      pet(6, 'f', '2222100'),
+    ];
+    expect(crosses(pets, LINE).slice(0, 2)).toEqual([
+      ['fix', 3, 5, '02A2'],
+      ['fix', 4, 6, '02A1'],
+    ]);
+    expect(released(pets, LINE)).toEqual([]);
+    // With no slot for the second male, there is no second pair.
+    const small = guide(pets, { ...LINE, room: 5 });
+    expect(small.crosses.map((c) => c.sire.pet.id)).not.toContain(4);
+    expect(small.releases.map((r) => r.member.pet.id)).toEqual([4]);
+  });
+
+  it('keeps a parent of a fix pair that alone has another new gene', () => {
+    const pets = [SIRE, DAM, pet(3, 'm', '2222110'), pet(5, 'f', '2222100')];
+    const room = (options = {}) => guide(pets, { ...LINE, ...options }).crosses[0].room;
+    expect(room()).toMatchObject({ replaces: false, stillFor: [5], slot: true });
+    expect(room({ room: 4 })).toMatchObject({ replaces: false, stillFor: [5], slot: false });
+  });
+
+  it('keeps the only partner of a line of one', () => {
+    const pets = [SIRE, pet(2, 'f', '0000100')];
+    expect(guide(pets).crosses[0]).toMatchObject({ phase: 'bring', room: { slot: true } });
+    // Its son with the gene does not make it unnecessary.
+    expect(foalAdvice(GENES, pet(3, 'm', '1111100'), [...pets, pet(3, 'm', '1111100')]).unneeded).toEqual([]);
+  });
+
+  it('offers a better animal for a picked line, and never releases it', () => {
+    const pets = [pet(1, 'm', '2222100'), pet(2, 'f', '2222100'), pet(3, 'm', '2222200')];
+    for (const room of [2, undefined]) {
+      const result = guide(pets, { ...LINE, room });
+      expect(result.upgrades).toMatchObject([{ member: { pet: { id: 3 } }, over: { pet: { id: 1 } } }]);
+      expect(result.releases).toEqual([]);
+    }
+    expect(foalAdvice(GENES, pets[2], pets, LINE)).toMatchObject({ keep: true, verdict: 'replaces' });
+    expect(guide(pets, { picked: { sire: 3, dam: 2 } }).upgrades).toEqual([]);
+  });
+
+  it('breeds an unfinished line when the slots are full, in place of a parent', () => {
+    const pets = [pet(1, 'm', '2222100'), pet(2, 'f', '2222120')];
+    expect(guide(pets, { ...LINE, room: 2 }).crosses).toMatchObject([
+      { phase: 'line', room: { replaces: true, slot: false } },
+    ]);
+  });
+
+  it('keeps one spare of each gender, and then breeds no more', () => {
+    const male = pet(3, 'm', '2222000');
+    expect(foalAdvice(GENES, male, [SIRE, DAM, male], LINE)).toMatchObject({ keep: true, verdict: 'spare' });
+    expect(crosses([SIRE, DAM, male], LINE)).toEqual([['line', 1, 2, null]]);
+    const both = [SIRE, DAM, male, pet(4, 'f', '2222000')];
+    expect([crosses(both, LINE), released(both, LINE)]).toEqual([[], []]);
+    expect(released([...both, pet(5, 'm', '2222000')], LINE)).toEqual([5]);
+  });
+
+  it('gives a pair to a gene that needs no slot when another waits for one', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '0000011'), pet(4, 'f', '0000100')];
+    const one = guide(pets, { ...LINE, room: 4, slots: 1 });
+    expect(one.crosses).toMatchObject([{ phase: 'bring', gene: 4 }]);
+    expect(one.held).toEqual([]);
+    expect(guide(pets, { ...LINE, room: 4, slots: 2 }).held).toMatchObject([{ gene: 6 }]);
+  });
+
+  it('names the donor that makes room even when its genome hides a gene', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '1111001'), pet(4, 'f', '0000?10')];
+    expect(guide(pets, { ...LINE, room: 4 }).crosses[0].room).toMatchObject({
+      slot: true,
+      release: { member: { pet: { id: 4 } } },
+    });
+  });
+
+  it('calls an animal the only one of its gender only when it is', () => {
+    const pets = [SIRE, pet(2, 'f', '0000100'), pet(3, 'f', '0000001')];
+    expect(foalAdvice(GENES, pets[1], pets)).toMatchObject({ verdict: 'donor', genes: [4] });
+    expect(foalAdvice(GENES, pets[1], pets.slice(0, 2)).verdict).toBe('first');
+  });
+
+  it('never releases a pet it breeds or says to keep, in any stable', () => {
+    let seed = 7;
+    const random = (n: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % n;
+    };
+    for (let round = 0; round < 1500; round++) {
+      const pets = Array.from({ length: 2 + random(8) }, (_, i) =>
+        pet(i + 1, random(2) ? 'm' : 'f', IDS.map((_, g) => '22221100?'[random(g < 4 ? 6 : 9)]).join('')),
+      );
+      const options = {
+        picked: random(2) ? { sire: 1 + random(pets.length), dam: 1 + random(pets.length) } : {},
+        room: random(2) ? 2 + random(8) : undefined,
+        slots: 1 + random(6),
+      };
+      const result = guide(pets, options);
+      const gone = new Set(result.releases.map((r) => r.member.pet.id));
+      const bred = result.crosses.flatMap((c) => [c.sire.pet.id, c.dam.pet.id]);
+      const story = JSON.stringify({ pets, options });
+      expect(new Set(bred).size, story).toBe(bred.length);
+      expect(
+        bred.filter((id) => gone.has(id)),
+        story,
+      ).toEqual([]);
+      expect(result.uses.length, story).toBeLessThanOrEqual(Math.max(2, options.room ?? Number.POSITIVE_INFINITY));
+      for (const p of pets) {
+        if (gone.has(p.id)) expect(foalAdvice(GENES, p, pets, options).keep, `${p.id} ${story}`).toBe(false);
+      }
+    }
   });
 });
