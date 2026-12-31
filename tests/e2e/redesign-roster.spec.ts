@@ -154,7 +154,7 @@ test.describe('My Pets and the active target', () => {
     await expect(list).toContainText('Twin');
     await expect(list).not.toContainText('Keeper');
     const kept = page.getByTestId('free-slots-target');
-    await expect(kept).toContainText('protected for your active target "Base"');
+    await expect(kept).toContainText('never suggested because of your active target "Base"');
     await kept.locator('summary').click();
     await expect(kept.locator('li').filter({ hasText: 'Keeper' })).toBeVisible();
   });

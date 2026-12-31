@@ -7,10 +7,13 @@ import type { Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import {
   buildGuide,
+  costKey,
   type GuideOptions,
   type PlanPlace,
   planPlaces,
+  type Release,
   type Role,
+  releaseCost,
   weighStable,
 } from '#lib/utils/breedingGuide.js';
 import type { Allele } from '#lib/utils/geneticQuality.js';
@@ -74,16 +77,39 @@ export async function loadTargetProgress(
   return { progress, stabled };
 }
 
+/** What the release of a pet costs the target. All empty when it costs nothing. */
+export interface TargetCost {
+  /** Target genes that no pet that stays has. */
+  lost: string[];
+  /** Genes under way whose introduction starts again, because no other carrier stays. */
+  restarts: string[];
+  /** It is in a pair to breed now. */
+  pair: boolean;
+}
+
 /** What Next steps says a stabled pet is for. */
 export interface TargetRole {
   role: Role;
   place: PlanPlace;
-  /** New genes that no pet the plan keeps has, so that they leave with this one. */
-  lost: string[];
+  /**
+   * What its release costs once the pets that can go at no cost have gone.
+   * Null when it is never suggested: it is in the main line, starred, benched,
+   * better than the line, or hides a gene that decides.
+   */
+  cost: TargetCost | null;
 }
 
-/** The role of each stabled pet of the target's species that can take part. */
-export function targetRoles(input: {
+export interface TargetPlan {
+  /** The role of each stabled pet of the target's species that can take part. */
+  roles: Map<number, TargetRole>;
+  /** What the release of a pet costs when only the pets in `stay` are left. */
+  costOf: (id: number, stay: Iterable<number>) => TargetCost;
+  /** The same as numbers to compare in order. A pet that the plan counts on comes after an equal one that it does not. */
+  rankOf: (id: number, stay: Iterable<number>) => readonly number[];
+}
+
+/** The plan of Next steps for the stabled pets of one species. */
+export function targetPlan(input: {
   target: RosterTarget;
   /** The stabled pets of the species. */
   pets: readonly Pet[];
@@ -91,7 +117,7 @@ export function targetRoles(input: {
   /** A scoring table, as for `geneWorth`. */
   magnitudes: AttributeMagnitudes;
   options: GuideOptions;
-}): Map<number, TargetRole> {
+}): TargetPlan {
   const { target, pets, loci, magnitudes, options } = input;
   const { list, stable } = weighStable({
     targets: target.wanted,
@@ -104,31 +130,58 @@ export function targetRoles(input: {
   });
   const guide = buildGuide(list, stable, options);
   const places = planPlaces(guide);
-  const lost = new Map(guide.releases.map((r) => [r.member.pet.id, r.lost.map((i) => list[i].gene)]));
-  return new Map(
-    guide.members.map(({ pet: { id }, role }) => [
-      id,
-      { role, place: places.get(id) ?? 'out', lost: lost.get(id) ?? [] },
-    ]),
-  );
+  const members = new Map(guide.members.map((m) => [m.pet.id, m]));
+  const release = (id: number, stay: Iterable<number>): Release | null => {
+    const member = members.get(id);
+    if (!member) return null;
+    const rest = [...stay].flatMap((other) => members.get(other) ?? []);
+    return releaseCost(member, rest, guide.crosses);
+  };
+  const named = (r: Pick<Release, 'lost' | 'restarts' | 'pair'>): TargetCost => ({
+    lost: r.lost.map((i) => list[i].gene),
+    restarts: r.restarts.map((i) => list[i].gene),
+    pair: r.pair !== null,
+  });
+  const none: TargetCost = { lost: [], restarts: [], pair: false };
+  const costOf: TargetPlan['costOf'] = (id, stay) => {
+    const r = release(id, stay);
+    return r ? named(r) : none;
+  };
+  const free = new Set(guide.releases.map((r) => r.member.pet.id));
+  const inPlan = new Set(guide.costly.map((r) => r.member.pet.id));
+  const kept = guide.members.map((m) => m.pet.id).filter((id) => !free.has(id));
+  return {
+    roles: new Map(
+      guide.members.map(({ pet: { id }, role }) => [
+        id,
+        {
+          role,
+          place: places.get(id) ?? 'out',
+          cost: free.has(id) ? none : inPlan.has(id) ? costOf(id, kept) : null,
+        },
+      ]),
+    ),
+    costOf,
+    rankOf: (id, stay) => {
+      const r = release(id, stay);
+      return [...(r ? costKey(list, r) : [0, 0, 0]), inPlan.has(id) ? 1 : 0];
+    },
+  };
 }
 
-/** The plan can do without the pet, so it may be released. */
-export const canLeavePlan = ({ place }: TargetRole) => place === 'go' || place === 'no-room';
-
-/** `targetRoles` for a species' active target, or null when it has none. */
-export async function loadTargetRoles(
+/** `targetPlan` for a species' active target, or null when it has none. */
+export async function loadTargetPlan(
   species: string,
   pets: readonly Pet[],
   options: GuideOptions,
-): Promise<{ name: string; roles: Map<number, TargetRole> } | null> {
+): Promise<(TargetPlan & { name: string }) | null> {
   const target = (await loadActiveTargets([species])).get(species);
   if (!target) return null;
   const [loci, magnitudes] = await Promise.all([
     loadAllPetLoci(pets.map((p) => p.id)),
     attributeMagnitudesFor(species),
   ]);
-  return { name: target.name, roles: targetRoles({ target, pets, loci, magnitudes, options }) };
+  return { name: target.name, ...targetPlan({ target, pets, loci, magnitudes, options }) };
 }
 
 /**

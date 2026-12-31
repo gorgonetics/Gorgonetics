@@ -69,7 +69,8 @@ describe('worth capturing', () => {
     const other = pet(5, 'f', '222222222000');
     const a = advise('222222221000', [...LINE, donor, ready, other]);
     expect(a.worth).toBe(false);
-    expect(a.room.kind).toBe('unused');
+    expect(a.room).toMatchObject({ counts: false, release: null });
+    expect(roomText(a, words)).toContain('The plan would not count on it');
   });
 });
 
@@ -162,60 +163,48 @@ describe('hidden genes', () => {
 describe('room', () => {
   const donor = (id: number, copies: string) => pet(id, 'f', copies);
 
-  it('is free with no limit, and names a pet that can be released', () => {
-    expect(advise('222222000001').room).toEqual({ kind: 'free', release: null });
+  it('needs one space, and names a pet that can go at no cost', () => {
     const a = advise('222222000001', [...LINE, donor(3, '000000000000')]);
-    expect(roomText(a, words, undefined)).toContain('To make room, Pet 3 can be released');
+    expect(a.room).toMatchObject({ counts: true, replaces: false, release: { member: { pet: { id: 3 } } } });
+    expect(roomText(a, words)).toBe(
+      'It needs one empty space in your stable. If you have none, release Pet 3: that costs the target nothing.',
+    );
   });
 
-  it('names the pet whose place it takes when the slots are full', () => {
-    // Pet 3 has 02A1 only, which is worth less and costs more to bring in.
-    const a = advise('222222000001', [...LINE, donor(3, '000000001000')], { room: 3 });
-    expect(a.room.kind).toBe('replaces');
-    expect(roomText(a, words, 3)).toBe(
-      'It takes the place of Pet 3 in the plan. No other pet in the plan has 02A1, so you would lose it.',
-    );
+  it('names the pet whose place it takes', () => {
+    // Pet 3 has the same gene and far more to recover.
+    const a = advise('222222221000', [...LINE, donor(3, '000000001000')], {}, 'f');
+    expect(a.room).toMatchObject({ replaces: true, release: { member: { pet: { id: 3 } } } });
+    expect(roomText(a, words)).toContain('release Pet 3: with this animal, the plan does not need it any more');
   });
 
   it('never lets a line, starred or benched pet go, and stays worth a capture', () => {
     const stable = [...LINE, donor(3, '000000001000')];
-    const cases: [GuidePet[], GuideOptions, number][] = [
-      [stable, { pinned: new Set([3]) }, 3],
-      [stable, { busy: new Set([3]) }, 3],
-      [LINE, {}, 2],
+    const cases: [GuidePet[], GuideOptions][] = [
+      [stable, { pinned: new Set([3]) }],
+      [stable, { busy: new Set([3]) }],
+      [LINE, {}],
     ];
-    for (const [pets, options, room] of cases) {
-      const a = advise('222222000001', pets, { ...options, room });
-      expect(a.room).toEqual({ kind: 'full', release: null, needs: room + 1 });
+    for (const [pets, options] of cases) {
+      const a = advise('222222000001', pets, options);
+      expect(a.room).toEqual({ counts: true, release: null, replaces: false });
       expect(a.worth).toBe(true);
-      expect(verdictText(a, words).title).toBe('Worth capturing for Base');
-      expect(roomText(a, words, room)).toContain('all are in your main line, starred or benched');
+      expect(roomText(a, words)).toContain('all are in your main line, starred or benched');
     }
   });
 
-  // It costs more to bring in than what the plan has, so the plan alone would leave it out.
-  const POOR = '000000000100';
-  const good = donor(3, '000002220001');
-
-  it('names a pet to release that costs no target gene', () => {
-    const a = advise(POOR, [...LINE, good, donor(4, '000000000000')], { room: 3 });
-    expect(a).toMatchObject({ worth: true, room: { kind: 'full', needs: 4 } });
-    expect(roomText(a, words, 3)).toBe(
-      'The 3 slots for this target are full. To make room, release Pet 4: that loses no target gene. Next steps puts other pets first until it has 4 slots.',
-    );
-  });
-
-  it('counts no gene as lost when a pet outside the plan has it too', () => {
-    const a = advise(POOR, [...LINE, good, donor(4, '000000000010'), donor(5, '000000000010')], { room: 3 });
-    expect(a.room).toMatchObject({ kind: 'full', release: { lost: [] } });
-  });
-
-  it('names the gene that is lost when every release loses one', () => {
-    const a = advise(POOR, [...LINE, good], { room: 3 });
-    expect(kinds(a)).toEqual([['02A2', 'new']]);
+  it('names what goes when every release costs something, and is worth a capture all the same', () => {
+    const a = advise('000000000100', [...LINE, donor(3, '000002220001'), donor(4, '000000001000')]);
     expect(a.worth).toBe(true);
-    expect(roomText(a, words, 3)).toContain(
-      'No pet can be released without losing a target gene. The least loss is Pet 3, with 02A4.',
+    // 02A1 is worth less than 02A4.
+    expect(a.room.release).toMatchObject({ member: { pet: { id: 4 } }, lost: [8] });
+    expect(roomText(a, words)).toContain(
+      'release Pet 4: it is the cheapest one to release, but that loses 02A1, which no other pet has',
     );
+  });
+
+  it('counts no gene as lost when another pet has it too', () => {
+    const a = advise('000000000100', [...LINE, donor(4, '000000000010'), donor(5, '000000000010')]);
+    expect(a.room.release).toMatchObject({ lost: [] });
   });
 });

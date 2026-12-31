@@ -15,7 +15,7 @@ import PetActions from '#lib/components/shared/PetActions.svelte';
 import { normalizeSpecies } from '#lib/services/configService.js';
 import { scoreStable } from '#lib/services/geneticQualityService.js';
 import { localPetsRevision } from '#lib/services/petService.js';
-import { loadActiveTargets, loadTargetProgress, type TargetRole, targetRoles } from '#lib/services/petTargetService.js';
+import { loadActiveTargets, loadTargetProgress, type TargetRole, targetPlan } from '#lib/services/petTargetService.js';
 import { attributeMagnitudesFor, studyInputsKey } from '#lib/services/studyService.js';
 import { guideOptions } from '#lib/stores/breeding.svelte.js';
 import { myPetsView, setMyPetsSelection, toggleMyPetsSelection } from '#lib/stores/mypets.svelte.js';
@@ -24,7 +24,7 @@ import { settings } from '#lib/stores/settings.js';
 import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import type { Pet } from '#lib/types/index.js';
 import { ATTRIBUTE_COLUMNS, attributeApplies } from '#lib/utils/attributeColumns.js';
-import { type PlanPlace, ROLE_NAME } from '#lib/utils/breedingGuide.js';
+import { costWords, type PlanPlace, ROLE_NAME } from '#lib/utils/breedingGuide.js';
 import { type GeneticQualityResult, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
 import { qualityRows, rowText } from '#lib/utils/qualityLens.js';
@@ -276,36 +276,47 @@ const roles = $derived.by(() => {
   const all = new Map<number, TargetRole>();
   const loci = targetProgress.value?.stabled;
   if (!loci) return all;
-  const slots = ($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>;
   for (const [species, target] of targets.value ?? []) {
     const magnitudes = targetSizes.value?.get(species);
     if (!magnitudes) continue;
     const pets = aimed.filter((p) => p.stabled && normalizeSpecies(p.species) === species);
-    const options = guideOptions(species, pets, slots[species]);
-    for (const [id, role] of targetRoles({ target, pets, loci, magnitudes, options })) all.set(id, role);
+    const options = guideOptions(species, pets);
+    for (const [id, role] of targetPlan({ target, pets, loci, magnitudes, options }).roles) all.set(id, role);
   }
   return all;
 });
-/** Marked next to the role; a pet that the plan counts on needs no mark. */
-const PLACE_MARK: Partial<Record<PlanPlace, string>> = { go: 'can go', 'no-room': 'no room', better: 'better' };
+/** Marked next to the role: what its release costs, or nothing for a pet that is never suggested. */
+function roleMark({ place, cost }: TargetRole): string {
+  if (place === 'go') return 'can go';
+  if (place === 'better') return 'better';
+  // The first is the worst. The tooltip has the rest.
+  return (cost && costWords(cost)[0]) ?? '';
+}
 const PLACE_TITLE: Record<PlanPlace, string> = {
   used: 'The plan counts on it.',
-  go: 'You can release it: no new gene goes with it.',
-  'no-room': 'The plan would use it, but your slots for the target do not hold it.',
+  go: 'You can release it at no cost to the target.',
   better: 'It would do better in the line than the pet there now.',
   out: 'The plan does not count on it.',
 };
+function costTitle(cost: TargetRole['cost']): string {
+  if (!cost) return '';
+  return [
+    cost.lost.length > 0 ? ` Its release loses ${cost.lost.join(', ')}, which no other pet that stays has.` : '',
+    cost.restarts.length > 0 ? ` Its release starts ${cost.restarts.join(', ')} again from a donor.` : '',
+    cost.pair ? ' It is in a pair to breed now.' : '',
+  ].join('');
+}
 function roleText(pet: Pet): string {
   const role = roles.get(pet.id);
   if (!role) return '';
-  const mark = PLACE_MARK[role.place];
+  const mark = roleMark(role);
   return ROLE_NAME[role.role] + (mark ? ` (${mark})` : '');
 }
 function roleTitle(pet: Pet): string {
   const role = roles.get(pet.id);
   const target = targetOf(pet);
   if (role && target)
-    return `For ${target.name}: ${ROLE_NAME[role.role]}. ${PLACE_TITLE[role.place]} See Breed, Target, Next steps.`;
+    return `For ${target.name}: ${ROLE_NAME[role.role]}. ${PLACE_TITLE[role.place]}${costTitle(role.cost)} See Breed, Target, Next steps.`;
   if (!target) return '';
   return pet.stabled ? 'No role: it needs a gender and a saved genome.' : 'No role: only stabled pets are in the plan.';
 }
@@ -529,7 +540,7 @@ function open(pet: Pet, view?: string): void {
                   {@const role = roles.get(pet.id)}
                   <span data-testid="roster-target-role" title={roleTitle(pet)}>
                     {#if role}
-                      {ROLE_NAME[role.role]}{#if PLACE_MARK[role.place]}<span class="wild-mark">{PLACE_MARK[role.place]}</span>{/if}
+                      {ROLE_NAME[role.role]}{#if roleMark(role)}<span class="wild-mark">{roleMark(role)}</span>{/if}
                     {:else}
                       {targetOf(pet) && pet.stabled && (targetProgress.loading || targetSizes.loading) ? '…' : '—'}
                     {/if}

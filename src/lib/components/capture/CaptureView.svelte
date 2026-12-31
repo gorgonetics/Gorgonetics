@@ -88,12 +88,10 @@ const activeTarget = keyedResource(
   },
 );
 const target = $derived(activeTarget.value?.target ?? null);
-const targetSlots = $derived((($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>)[species]);
 const targetOptions = $derived(
   guideOptions(
     species,
     $pets.filter((p) => p.stabled),
-    targetSlots,
   ),
 );
 /** What the advice on the target depends on. */
@@ -102,10 +100,9 @@ const targetKey = $derived(
     ? JSON.stringify([
         target.id,
         target.updatedAt,
-        targetSlots,
         targetOptions.picked,
         targetOptions.first,
-        targetOptions.slots,
+        targetOptions.pairs,
         [...(targetOptions.busy ?? [])],
         [...(targetOptions.pinned ?? [])],
       ])
@@ -448,7 +445,6 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
               reading={assessment.value.target}
               shown={onTarget}
               {words}
-              slots={targetSlots}
               effect={targetEffectText}
             />
           {/if}

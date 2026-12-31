@@ -457,29 +457,53 @@ describe('with an active target genome', () => {
     });
     if (active) await setActiveTargetGenome(id);
   };
-  const open = async (pets: Pet[]) => {
+  const open = async (pets: Pet[], count = 6) => {
     const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    // The donor could be kept as the best of the stable, and the test is about its cost.
+    await fireEvent.click(container.querySelector('[data-testid="free-slots-protect"]') as HTMLElement);
+    await fireEvent.input(container.querySelector('[data-testid="free-slots-count"]') as HTMLElement, {
+      target: { value: String(count) },
+    });
     await waitFor(() => expect(items(container).length).toBeGreaterThan(0));
-    return { listed: items(container).join(' '), kept: container.querySelector('[data-testid="free-slots-target"]') };
+    const read = (id: string) =>
+      container.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+    return { listed: items(container) as string[], read, container };
   };
 
-  it('keeps the only holder of a target gene, and says what it is for', async () => {
+  it('puts the only holder of a target gene last, and never the main line', async () => {
     const pets = await stableWithDonor();
     await aim(true);
-    const { listed, kept } = await open(pets);
-    expect(listed).not.toContain('Donor');
-    expect(listed).toContain('Dup');
-    expect(kept?.querySelector('summary')?.textContent).toMatch(/protected for your active target\s+"Base"/);
+    const few = await open(pets, 2);
+    expect(few.listed).toHaveLength(2);
+    expect(few.listed.join(' ')).not.toContain('Donor');
+    expect(few.read('free-slots-target-verdict')).toContain('all 2 cost nothing');
+    const kept = few.container.querySelector('[data-testid="free-slots-target"]');
+    expect(kept?.querySelector('summary')?.textContent).toMatch(
+      /never suggested because of your\s+active target "Base"/,
+    );
     const labels = [...(kept?.querySelectorAll('li') ?? [])].map((li) => li.textContent?.trim());
-    expect(labels).toContainEqual(expect.stringMatching(/^Donor\s+Donor$/));
     expect(labels).toContainEqual(expect.stringMatching(/^Founder\s+Main line$/));
+    expect(labels.join()).not.toContain('Donor');
+  });
+
+  it('suggests as many as asked, and says what the target loses', async () => {
+    const [donor, founder, ...rest] = await stableWithDonor();
+    await aim(true);
+    // Only one animal can go at no cost, so the second one has to be the donor.
+    const starred = [rest[0], rest[1]].map((p) => ({ ...p, starred: true }));
+    const { listed, read } = await open([donor, founder, ...starred, rest[2]], 2);
+    expect(listed).toEqual([expect.stringMatching(/^1 Dup3 free$/), expect.stringContaining('2 Donor')]);
+    expect(listed[1]).toContain('loses 1 target gene');
+    expect(listed[1]).toContain('breaks a pair');
+    expect(read('free-slots-target-verdict')).toContain('1 of these 2 costs nothing');
+    expect(read('free-slots-target-verdict')).toContain('Releasing all of them loses 1 target gene');
   });
 
   it('is as before when the target is not active', async () => {
     const pets = await stableWithDonor();
     await aim(false);
-    const { listed, kept } = await open(pets);
-    expect(listed).toContain('Donor');
-    expect(kept).toBeNull();
+    const { listed, read } = await open(pets, 1);
+    expect(listed.join(' ')).toContain('Donor');
+    expect([read('free-slots-target'), read('free-slots-target-verdict')]).toEqual([null, null]);
   });
 });

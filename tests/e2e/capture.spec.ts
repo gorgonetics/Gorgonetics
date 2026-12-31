@@ -151,7 +151,7 @@ test.describe('Capture tab', () => {
       await expect(verdicts).toHaveCount(1);
       await expect(page.getByTestId('capture-verdict')).toHaveClass(/capture/);
       await expect(page.getByTestId('capture-cost')).toContainText('This drop is expected');
-      await expect(page.getByTestId('capture-room')).toContainText('You set no slot limit for this target');
+      await expect(page.getByTestId('capture-room')).toContainText('It needs one empty space in your stable');
 
       // The grid marks as many new genes as the verdict counts, and nobody has one of them.
       const marked = page.locator('[data-testid="capture-grid"] [data-hint="new"]');
@@ -161,17 +161,6 @@ test.describe('Capture tab', () => {
       await expect(page.getByTestId('capture-gene')).toContainText('None.');
       await expect(page.locator('[data-testid="capture-brings"] tbody tr').first()).toHaveAttribute('data-kind', 'new');
       await expect(page.getByTestId('capture-still-missing')).toBeVisible();
-    });
-
-    test('stays worth a capture when the slots of the target are full', async ({ page }) => {
-      await wildAndTarget(page, RECESSIVE);
-      await page.evaluate(async () => {
-        const { settingsActions } = await import(/* @vite-ignore */ '/src/lib/stores/settings.ts' as string);
-        await settingsActions.update('target.stableSlots', { horse: 2 });
-      });
-      await expect(page.getByTestId('capture-room').first()).toContainText('The 2 slots for this target are full');
-      await expect(page.getByTestId('capture-target-verdict').first()).toContainText('Worth capturing for Base.');
-      await expect(page.getByTestId('capture-verdict').first()).toContainText('Capture');
     });
 
     test('is not needed when the stable has all it carries', async ({ page }) => {

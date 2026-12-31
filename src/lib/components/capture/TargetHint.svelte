@@ -26,12 +26,10 @@ interface Props {
   /** The advice for each sex the animal can have. */
   shown: readonly { sex: Gender; target: TargetAdvice }[];
   words: AdviceWords;
-  /** Stable slots for the target, or undefined for no limit. */
-  slots: number | undefined;
   effect: (index: number) => string;
 }
 
-const { breed, reading, shown, words, slots, effect }: Props = $props();
+const { breed, reading, shown, words, effect }: Props = $props();
 
 /** Rows drawn before "Show all". */
 const ROWS = 10;
@@ -41,7 +39,7 @@ const list = $derived(reading.list);
 /** What it brings and costs is the same for both sexes; only its place in the stable differs. */
 const advice = $derived(shown[0].target);
 const rooms = $derived.by(() => {
-  const texts = shown.map(({ sex, target }) => ({ sex, text: roomText(target, words, slots) }));
+  const texts = shown.map(({ sex, target }) => ({ sex, text: roomText(target, words) }));
   const same = texts.every((r) => r.text === texts[0].text);
   return same ? [{ sex: null, text: texts[0].text }] : texts;
 });

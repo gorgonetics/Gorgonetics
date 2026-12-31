@@ -4,10 +4,9 @@ import * as geneService from '#lib/services/geneService.js';
 import { runMigrations } from '#lib/services/migrationService.js';
 import * as petService from '#lib/services/petService.js';
 import {
-  canLeavePlan,
   loadActiveTargets,
+  loadTargetPlan,
   loadTargetProgress,
-  loadTargetRoles,
   targetDraftFromPet,
 } from '#lib/services/petTargetService.js';
 import { createTargetGenome, setActiveTargetGenome } from '#lib/services/targetGenomeService.js';
@@ -73,10 +72,10 @@ describe('progress of the roster', () => {
 describe('roles for the active target', () => {
   it('is null without an active target', async () => {
     const pet = await upload('Ash', Gender.MALE, 'RRDD');
-    expect(await loadTargetRoles('beewasp', [pet], {})).toBeNull();
+    expect(await loadTargetPlan('beewasp', [pet], {})).toBeNull();
   });
 
-  it('keeps the line and the only donor of a gene, and lets the rest go', async () => {
+  it('keeps the line, prices the only donor of a gene, and lets the rest go', async () => {
     await aim({ '01A1': 'R', '01A2': 'R', '01A3': 'R' });
     const pets = [
       await upload('Sire', Gender.MALE, 'RRDD'),
@@ -86,13 +85,23 @@ describe('roles for the active target', () => {
       await upload('Half', Gender.MALE, 'RDDD'),
     ];
     const kept = async (options = {}) => {
-      const found = await loadTargetRoles('beewasp', pets, options);
-      return pets.filter((p) => !canLeavePlan(found?.roles.get(p.id) as never)).map((p) => p.name);
+      const found = await loadTargetPlan('beewasp', pets, options);
+      return pets.filter((p) => found?.roles.get(p.id)?.cost === null).map((p) => p.name);
     };
-    expect(await kept()).toEqual(['Sire', 'Dam', 'Donor']);
-    const roles = (await loadTargetRoles('beewasp', pets, { room: 2 }))?.roles;
-    expect(roles?.get(pets[2].id)).toEqual({ role: 'donor', place: 'no-room', lost: ['01A3'] });
-    expect(roles?.get(pets[3].id)).toEqual({ role: 'none', place: 'go', lost: [] });
+    expect(await kept()).toEqual(['Sire', 'Dam']);
+    const plan = await loadTargetPlan('beewasp', pets, {});
+    const free = { lost: [], restarts: [], pair: false };
+    expect(plan?.roles.get(pets[2].id)).toEqual({
+      role: 'donor',
+      place: 'used',
+      cost: { lost: ['01A3'], restarts: [], pair: true },
+    });
+    expect(plan?.roles.get(pets[3].id)).toEqual({ role: 'none', place: 'go', cost: free });
+    // The cost depends on who is left.
+    const all = pets.map((p) => p.id);
+    expect(plan?.costOf(pets[3].id, all)).toEqual(free);
+    expect(plan?.rankOf(pets[3].id, all)).toEqual([0, 0, 0, 0]);
+    expect(plan?.rankOf(pets[2].id, all).at(-1)).toBe(1);
     // A benched pet is breeding already, so it stays.
     expect(await kept({ busy: new Set([pets[3].id]) })).toContain('Plain');
   });

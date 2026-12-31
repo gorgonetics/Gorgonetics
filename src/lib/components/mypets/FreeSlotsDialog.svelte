@@ -18,8 +18,11 @@
  *    ranks low but never prices as free. The control below sets a focus, not
  *    a filter, and the copy has to keep saying so.
  *
- * An active target genome (#674) keeps the animals that its plan uses out of
- * the walk, as if they were starred. The scores and the order do not change.
+ * With an active target genome (#674), what a release costs that target comes
+ * first, and the scores only order animals of equal cost. The main line, and
+ * benched animals, are never suggested. The number stays the player's: when
+ * more spaces are asked for than the plan can spare, the next cheapest animals
+ * follow, each with what the target loses.
  *
  * And three things the score cannot see, which the dialog adds around it
  * (design doc §4c): enough of each sex for the pairs the slots are for, the
@@ -33,17 +36,18 @@
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import { type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
-import { canLeavePlan, loadTargetRoles, type TargetRole } from '#lib/services/petTargetService.js';
+import { loadTargetPlan, type TargetCost, type TargetPlan, type TargetRole } from '#lib/services/petTargetService.js';
 import { mutations } from '#lib/stores/appearance.js';
 import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings } from '#lib/stores/settings.js';
 import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, type Pet } from '#lib/types/index.js';
-import { ROLE_NAME } from '#lib/utils/breedingGuide.js';
+import { costWords, ROLE_NAME } from '#lib/utils/breedingGuide.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
 import { MIN_POPULATION, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { hiddenGeneCount, petsWithHiddenGenes } from '#lib/utils/hiddenGenes.js';
 import { BREEDS_BY_SPECIES } from '#lib/utils/species.js';
+import { pluralise } from '#lib/utils/string.js';
 
 interface Props {
   /** Canonical species key — capability is only comparable within one. */
@@ -90,8 +94,7 @@ const breedLockWeight = $derived(parseBreedLockWeight($settings['quality.breedLo
 const breeds = $derived(species === 'horse' ? BREEDS_BY_SPECIES[species] : undefined);
 let plan = $state<SafeCullSet | null>(null);
 /** What the species' active target says about the stable; null without one. */
-let aim = $state.raw<{ name: string; roles: Map<number, TargetRole> } | null>(null);
-const targetSlots = $derived((($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>)[species]);
+let aim = $state.raw<(TargetPlan & { name: string }) | null>(null);
 let loading = $state(true);
 let failed = $state(false);
 let releasing = $state(false);
@@ -119,14 +122,14 @@ $effect(() => {
   // button reads its list — so keeping it lets a click release the old set.
   plan = null;
   const request = { species, pets, slots: target, protectBest, mode, focusBreed, breedLockWeight };
-  const options = guideOptions(species, pets, targetSlots);
+  const options = guideOptions(species, pets);
   targetEditor
     .settled()
-    .then(() => loadTargetRoles(species, pets, options))
+    .then(() => loadTargetPlan(species, pets, options))
     .then(async (found) => {
       // Without the target's plan nothing is suggested: the list could name an animal it needs.
-      const kept = [...(found?.roles ?? [])].filter(([, role]) => !canLeavePlan(role)).map(([id]) => id);
-      const result = await safeCullSet({ ...request, pinned: kept });
+      const kept = [...(found?.roles ?? [])].filter(([, role]) => !role.cost).map(([id]) => id);
+      const result = await safeCullSet({ ...request, pinned: kept, costFirst: found?.rankOf });
       if (!live) return;
       aim = found;
       plan = result;
@@ -148,10 +151,35 @@ const starred = $derived((plan?.pinned ?? []).filter((p) => p.starred));
 const keptForTarget = $derived(
   (plan?.pinned ?? []).flatMap((pet) => {
     const role = aim?.roles.get(pet.id);
-    if (!role || canLeavePlan(role) || (role.place === 'out' && pet.starred)) return [];
+    if (!role || role.cost || (role.place === 'out' && pet.starred)) return [];
     return [{ pet, label: keptLabel(pet, role) }];
   }),
 );
+/** What each release costs the target, given those before it in the list, and what one more would. */
+const targetCosts = $derived.by(() => {
+  const costs = new Map<number, TargetCost>();
+  if (!aim || !plan) return costs;
+  const stay = new Set(pets.map((p) => p.id));
+  for (const { pet } of [...plan.releases, ...(plan.next ? [plan.next] : [])]) {
+    costs.set(pet.id, aim.costOf(pet.id, stay));
+    stay.delete(pet.id);
+  }
+  return costs;
+});
+const costOf = (pet: Pet) => targetCosts.get(pet.id) ?? { lost: [], restarts: [], pair: false };
+const targetLost = $derived(releases.flatMap((r) => costOf(r.pet).lost));
+const targetFree = $derived(releases.filter((r) => costWords(costOf(r.pet)).length === 0).length);
+function targetTitle(cost: TargetCost): string {
+  return [
+    cost.lost.length > 0 ? `No animal that stays has these genes of ${aim?.name}: ${cost.lost.join(', ')}.` : '',
+    cost.restarts.length > 0
+      ? `No other carrier stays, so these start again from a donor: ${cost.restarts.join(', ')}.`
+      : '',
+    cost.pair ? 'It is in a pair that Next steps says to breed now.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 function keptLabel(pet: Pet, role: TargetRole): string {
   if (role.place === 'better') return 'Better than your line';
   if (role.place === 'used') return ROLE_NAME[role.role];
@@ -311,19 +339,14 @@ async function release() {
       {#if keptForTarget.length > 0 && !loading}
         <details class="kept-target" data-testid="free-slots-target">
           <summary>
-            {keptForTarget.length} {keptForTarget.length === 1 ? 'animal is' : 'animals are'} protected for your active target
-            "{aim?.name}"
+            {keptForTarget.length} {keptForTarget.length === 1 ? 'animal is' : 'animals are'} never suggested because of your
+            active target "{aim?.name}"
           </summary>
           <ul>
             {#each keptForTarget as { pet, label } (pet.id)}
               <li><span class="who">{pet.name || 'Unnamed'}</span> <span class="tag">{label}</span></li>
             {/each}
           </ul>
-          {#if targetSlots === undefined}
-            <p class="msg subtle">
-              The target has no limit on its stable slots. To protect fewer, set one in Breed, Target, Next steps.
-            </p>
-          {/if}
         </details>
       {/if}
 
@@ -363,6 +386,21 @@ async function release() {
             with them.
           {/if}
         </p>
+
+        {#if aim}
+          <p class="verdict" data-testid="free-slots-target-verdict">
+            For your target "{aim.name}",
+            {#if targetFree === releases.length}
+              {releases.length === 1 ? 'this one costs' : `all ${releases.length} cost`} <strong>nothing</strong>.
+            {:else}
+              {targetFree} of these {releases.length} {targetFree === 1 ? 'costs' : 'cost'} nothing.
+              {targetLost.length > 0
+                ? `Releasing all of them loses ${pluralise(targetLost.length, 'target gene')}.`
+                : 'No target gene is lost, but the marked ones set you back.'}
+            {/if}
+            Those that cost it the least come first.
+          </p>
+        {/if}
 
         <!-- Numbered, because the order is load-bearing: each step's cost is
              measured against what remained, so releasing a subset out of
@@ -413,15 +451,11 @@ async function release() {
                     ⚠ {hiddenOf(r.pet)} hidden
                   </span>
                 {/if}
-                {#if (aim?.roles.get(r.pet.id)?.lost.length ?? 0) > 0}
-                  {@const lost = aim?.roles.get(r.pet.id)?.lost ?? []}
-                  <span
-                    class="tag cost"
-                    data-testid="free-slots-target-lost"
-                    title={`The slots you set for ${aim?.name} do not hold this animal, and no animal the plan keeps has these target genes: ${lost.join(', ')}`}
-                  >
-                    loses {lost.length} target {lost.length === 1 ? 'gene' : 'genes'}
-                  </span>
+                {#if aim}
+                  {@const cost = costOf(r.pet)}
+                  {#each costWords(cost) as words (words)}
+                    <span class="tag cost" data-testid="free-slots-target-cost" title={targetTitle(cost)}>{words}</span>
+                  {/each}
                 {/if}
                 {#if r.liabilityRemoved > 0}
                   <span class="tag good" title="Negative-allele capability that leaves with it, in the same slot-units: 0.5 is the only carrier of a negative, 1 the only animal that breeds it true">
@@ -458,7 +492,8 @@ async function release() {
 
         {#if plan?.next}
           <p class="msg subtle" data-testid="free-slots-next">
-            One more would cost {fmt(plan.next.cost)} ({plan.next.pet.name || 'unnamed'}).
+            One more would cost {fmt(plan.next.cost)}{costWords(costOf(plan.next.pet)).map((w) => `, and it ${w}`).join('')}
+            ({plan.next.pet.name || 'unnamed'}).
           </p>
         {/if}
 

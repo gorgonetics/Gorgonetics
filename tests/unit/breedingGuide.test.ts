@@ -4,6 +4,7 @@ import {
   averageFixed,
   buildGuide,
   classify,
+  costWords,
   foalAdvice,
   type GuideGene,
   type GuidePet,
@@ -51,7 +52,6 @@ describe('planPlaces', () => {
       [4, 'go'],
       [5, 'out'],
     ]);
-    expect(planPlaces(guide(pets, { room: 2 })).get(3)).toBe('no-room');
     // A better male than the one the player picked.
     const better = pet(6, 'm', '2222200');
     expect(planPlaces(guide([SIRE, DAM, better], { picked: { sire: 1, dam: 2 } })).get(6)).not.toBe('go');
@@ -132,7 +132,7 @@ describe('buildGuide', () => {
       ['bring', 1, 4, '02A3'],
       ['bring', 5, 2, '02A1'],
     ]);
-    expect(crosses(pets, { ...LINE, slots: 1 })).toHaveLength(1);
+    expect(crosses(pets, { ...LINE, pairs: 1 })).toHaveLength(1);
     expect(crosses(pets, { ...LINE, first: ['02A2'] })[0]).toEqual(['bring', 1, 3, '02A2']);
   });
 
@@ -200,7 +200,7 @@ describe('averageFixed', () => {
   });
 });
 
-describe('a stable with limited space', () => {
+describe('making room', () => {
   const LINE = { picked: { sire: 1, dam: 2 } };
   const releases = (pets: GuidePet[], options = {}) =>
     guide(pets, { ...LINE, ...options }).releases.map((r) => [r.member.pet.id, r.reason]);
@@ -219,7 +219,8 @@ describe('a stable with limited space', () => {
       [5, 'covered'],
     ]);
     expect(guide(pets, LINE).releases[1].by.map((m) => m.pet.id)).toEqual([4]);
-    expect(releases(pets, { pinned: new Set([3]), busy: new Set([5]) })).toEqual([]);
+    // The benched one stays, so its gene does too, and the donor of that gene has no pair of its own.
+    expect(releases(pets, { pinned: new Set([3]), busy: new Set([5]) })).toEqual([[4, 'covered']]);
   });
 
   it('keeps every new gene in the stable when all of the list goes at once', () => {
@@ -232,58 +233,61 @@ describe('a stable with limited space', () => {
     expect(releases([SIRE, DAM, pet(3, 'm', '111100?')])).toEqual([]);
   });
 
-  it('names a different release for each foal that takes a slot', () => {
+  it('says whether a kept foal takes a place or adds a pet', () => {
     const pets = [
       SIRE,
       DAM,
       pet(3, 'f', '2220011'), // two genes, so it stays after a foal has one
       pet(4, 'm', '0000100'),
       pet(5, 'm', '1111000'),
-      pet(6, 'f', '1111000'),
     ];
     const [first, second] = guide(pets, LINE).crosses;
-    expect(first.room).toMatchObject({
-      replaces: false,
-      stillFor: [5],
-      slot: true,
-      release: { member: { pet: { id: 5 } } },
-    });
+    expect(first.room).toEqual({ replaces: false, stillFor: [5], adds: true });
     // The other donor has one gene, so a foal with it takes its place.
-    expect(second.room).toEqual({ replaces: true, stillFor: [], slot: false, release: null });
+    expect(second.room).toEqual({ replaces: true, stillFor: [], adds: false });
   });
 
-  it('holds a new gene back when the slots are full, and says what would free one', () => {
-    const pets = [SIRE, DAM, pet(3, 'f', '2220011'), pet(4, 'f', '1000200')];
-    const full = guide(pets, { ...LINE, room: 4, first: ['02A3'] });
-    expect(full.crosses.map((c) => c.phase)).toEqual(['bring']);
-    expect(full.crosses[0].gene).toBe(4);
-    expect(full.held).toMatchObject([{ gene: 6, donor: { pet: { id: 3 } } }]);
-    expect(guide(pets, { ...LINE, room: 5, first: ['02A3'] }).held).toEqual([]);
+  it('ranks the plan after the free releases, by what the target loses', () => {
+    const pets = [
+      SIRE,
+      DAM,
+      pet(3, 'f', '2220010'), // the only one with 02A2
+      pet(4, 'm', '0000100'), // the only one with 02A1, which is worth less
+      pet(5, 'm', '1111000'), // nothing new
+      pet(6, 'f', '0000100'), // 02A1 too, at the same cost, so the plan has one of the two
+    ];
+    const { releases: free, costly, crosses: list } = guide(pets, LINE);
+    expect(free.map((r) => r.member.pet.id)).toEqual([5, 6]);
+    expect(costly).toMatchObject([
+      { member: { pet: { id: 4 } }, reason: 'plan', lost: [4] },
+      { member: { pet: { id: 3 } }, reason: 'plan', lost: [5] },
+    ]);
+    expect(costly.map((r) => r.pair)).toEqual([4, 3].map((id) => list.find((c) => c.worker?.pet.id === id)));
+    expect(costWords(costly[0])).toEqual(['loses 1 target gene', 'breaks a pair']);
+    expect(costWords(free[0])).toEqual([]);
   });
 
-  it('makes room for a foal under way with the least useful donor, and says what goes', () => {
-    // The carrier has two new genes, so it stays after a foal has one of them.
-    const pets = [SIRE, DAM, pet(3, 'f', '2221110'), pet(4, 'm', '0000001')];
-    const [first] = guide(pets, { ...LINE, room: 4 }).crosses;
-    expect(first).toMatchObject({ phase: 'recover', gene: 5 });
-    expect(first.room).toMatchObject({ stillFor: [4], slot: true, release: { member: { pet: { id: 4 } }, lost: [6] } });
+  it('puts a gene that starts again before a gene that is lost', () => {
+    // The carrier has 02A3 on its way, and a donor still has it. Only the other donor has 02A1.
+    const pets = [SIRE, DAM, pet(3, 'f', '2211001'), pet(4, 'm', '0000101')];
+    const { costly } = guide(pets, LINE);
+    expect(costly).toMatchObject([
+      { member: { pet: { id: 3 } }, lost: [], restarts: [6], by: [{ pet: { id: 4 } }] },
+      // The last holder of 02A3 takes it along too.
+      { member: { pet: { id: 4 } }, lost: [6, 4], restarts: [] },
+    ]);
   });
 
-  it('drops the least useful donor when the plan has too few slots, and says what is lost', () => {
-    const pets = [SIRE, DAM, pet(3, 'f', '2220010'), pet(4, 'f', '0000100')];
-    const small = guide(pets, { ...LINE, room: 3 });
-    expect(small.uses.map((u) => u.member.pet.id)).toEqual([1, 2, 3]);
-    expect(small.releases).toMatchObject([{ member: { pet: { id: 4 } }, reason: 'room', lost: [4] }]);
-    expect(guide(pets, { ...LINE, room: 1 }).uses).toHaveLength(2);
+  it('never ranks the line, a pinned animal or a benched one', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '2220010'), pet(4, 'f', '0000100'), pet(5, 'f', '0000001')];
+    const { costly, releases: free } = guide(pets, { ...LINE, pinned: new Set([3]), busy: new Set([4]) });
+    expect([...free, ...costly].map((r) => r.member.pet.id)).toEqual([5]);
   });
 
-  it('goes on with a carrier when full, and starts nothing new or spare', () => {
-    const pets = [SIRE, DAM, pet(3, 'f', '2111100'), pet(4, 'm', '2220010')];
-    const full = guide(pets, { ...LINE, room: 3 });
-    expect(full.crosses.map((c) => c.phase)).toEqual(['recover']);
-    expect(full.crosses[0].room).toMatchObject({ replaces: true, slot: false });
-    expect(full.spareLine).toBeNull();
-    expect(guide([SIRE, DAM], { ...LINE, room: 2 }).crosses).toEqual([]);
+  it('loses no gene that a pinned animal outside the plan has', () => {
+    const pets = [SIRE, DAM, pet(3, 'f', '2220010'), pet(4, 'm', '0000010')];
+    const { costly } = guide(pets, { ...LINE, pinned: new Set([4]) });
+    expect(costly).toMatchObject([{ member: { pet: { id: 3 } }, lost: [], by: [{ pet: { id: 4 } }] }]);
   });
 
   it('keeps the line while its animals are busy', () => {
@@ -303,14 +307,15 @@ describe('a stable with limited space', () => {
     expect([better.keep, ids(better.unneeded), better.makeRoom]).toEqual([true, [3], null]);
     const brother = judge(pet(9, 'm', '2212100'), carrier, idle);
     expect([brother.keep, brother.unneeded, brother.makeRoom?.member.pet.id]).toEqual([true, [], 4]);
+    // With nobody free to go, it names the cheapest one, and what that costs.
+    const alone = judge(pet(9, 'm', '2212100'), carrier);
+    expect(alone.makeRoom).toMatchObject({ member: { pet: { id: 3 } }, lost: [], reason: 'plan' });
     const worse = judge(pet(9, 'f', '1111100'), carrier, idle);
     expect([worse.keep, worse.release?.reason, worse.unneeded]).toEqual([false, 'superseded', []]);
     const line = judge(pet(9, 'f', '2222200'), carrier);
     expect([line.keep, line.verdict]).toEqual([true, 'replaces']);
-    // The old line animal stays as a spare while there is a slot for it.
+    // The old line animal stays as a spare.
     expect(ids(line.unneeded)).toEqual([3]);
-    const full = foalAdvice(GENES, pet(9, 'f', '2222200'), [SIRE, DAM, pet(9, 'f', '2222200')], { ...LINE, room: 2 });
-    expect(ids(full.unneeded)).toEqual([2]);
   });
 });
 
@@ -332,42 +337,35 @@ describe('advice that must not cost a pet or a gene', () => {
       ['fix', 4, 6, '02A1'],
     ]);
     expect(released(pets, LINE)).toEqual([]);
-    // With no slot for the second male, there is no second pair.
-    const small = guide(pets, { ...LINE, room: 5 });
-    expect(small.crosses.map((c) => c.sire.pet.id)).not.toContain(4);
-    expect(small.releases.map((r) => r.member.pet.id)).toEqual([4]);
   });
 
   it('keeps a parent of a fix pair that alone has another new gene', () => {
     const pets = [SIRE, DAM, pet(3, 'm', '2222110'), pet(5, 'f', '2222100')];
-    const room = (options = {}) => guide(pets, { ...LINE, ...options }).crosses[0].room;
-    expect(room()).toMatchObject({ replaces: false, stillFor: [5], slot: true });
-    expect(room({ room: 4 })).toMatchObject({ replaces: false, stillFor: [5], slot: false });
+    expect(guide(pets, LINE).crosses[0].room).toEqual({ replaces: false, stillFor: [5], adds: true });
   });
 
   it('keeps the only partner of a line of one', () => {
     const pets = [SIRE, pet(2, 'f', '0000100')];
-    expect(guide(pets).crosses[0]).toMatchObject({ phase: 'bring', room: { slot: true } });
+    expect(guide(pets).crosses[0]).toMatchObject({ phase: 'bring', room: { adds: true } });
     // Its son with the gene does not make it unnecessary.
     expect(foalAdvice(GENES, pet(3, 'm', '1111100'), [...pets, pet(3, 'm', '1111100')]).unneeded).toEqual([]);
   });
 
   it('offers a better animal for a picked line, and never releases it', () => {
     const pets = [pet(1, 'm', '2222100'), pet(2, 'f', '2222100'), pet(3, 'm', '2222200')];
-    for (const room of [2, undefined]) {
-      const result = guide(pets, { ...LINE, room });
-      expect(result.upgrades).toMatchObject([{ member: { pet: { id: 3 } }, over: { pet: { id: 1 } } }]);
-      expect(result.releases).toEqual([]);
-    }
+    const result = guide(pets, LINE);
+    expect(result.upgrades).toMatchObject([{ member: { pet: { id: 3 } }, over: { pet: { id: 1 } } }]);
+    expect([...result.releases, ...result.costly]).toEqual([]);
     expect(foalAdvice(GENES, pets[2], pets, LINE)).toMatchObject({ keep: true, verdict: 'replaces' });
     expect(guide(pets, { picked: { sire: 3, dam: 2 } }).upgrades).toEqual([]);
   });
 
-  it('breeds an unfinished line when the slots are full, in place of a parent', () => {
-    const pets = [pet(1, 'm', '2222100'), pet(2, 'f', '2222120')];
-    expect(guide(pets, { ...LINE, room: 2 }).crosses).toMatchObject([
-      { phase: 'line', room: { replaces: true, slot: false } },
-    ]);
+  it('breeds an unfinished line in place of a parent when it has its spares', () => {
+    const pets = [pet(1, 'm', '2222100'), pet(2, 'f', '2222120'), pet(3, 'm', '2222000'), pet(4, 'f', '2222000')];
+    expect(guide(pets, LINE).crosses.find((c) => c.phase === 'line') ?? guide(pets, LINE).spareLine).toMatchObject({
+      phase: 'line',
+      room: { replaces: true, adds: false },
+    });
   });
 
   it('keeps one spare of each gender, and then breeds no more', () => {
@@ -379,20 +377,15 @@ describe('advice that must not cost a pet or a gene', () => {
     expect(released([...both, pet(5, 'm', '2222000')], LINE)).toEqual([5]);
   });
 
-  it('gives a pair to a gene that needs no slot when another waits for one', () => {
-    const pets = [SIRE, DAM, pet(3, 'f', '0000011'), pet(4, 'f', '0000100')];
-    const one = guide(pets, { ...LINE, room: 4, slots: 1 });
-    expect(one.crosses).toMatchObject([{ phase: 'bring', gene: 4 }]);
-    expect(one.held).toEqual([]);
-    expect(guide(pets, { ...LINE, room: 4, slots: 2 }).held).toMatchObject([{ gene: 6 }]);
-  });
-
-  it('names the donor that makes room even when its genome hides a gene', () => {
-    const pets = [SIRE, DAM, pet(3, 'f', '1111001'), pet(4, 'f', '0000?10')];
-    expect(guide(pets, { ...LINE, room: 4 }).crosses[0].room).toMatchObject({
-      slot: true,
-      release: { member: { pet: { id: 4 } } },
-    });
+  it('needs an animal of each gender for every pair, and offers no more pairs than asked', () => {
+    const males = [3, 4, 5, 6].map((id) => pet(id, 'm', '2222000'));
+    const donors = ['0000100', '0000010', '0000001'].map((copies, i) => pet(10 + i, 'f', copies));
+    for (const pairs of [1, 2, 3]) {
+      const list = guide([SIRE, DAM, ...males, ...donors], { ...LINE, pairs }).crosses;
+      expect(list).toHaveLength(pairs);
+      expect(new Set(list.map((c) => c.sire.pet.id)).size).toBe(pairs);
+      expect(new Set(list.map((c) => c.dam.pet.id)).size).toBe(pairs);
+    }
   });
 
   it('calls an animal the only one of its gender only when it is', () => {
@@ -413,8 +406,7 @@ describe('advice that must not cost a pet or a gene', () => {
       );
       const options = {
         picked: random(2) ? { sire: 1 + random(pets.length), dam: 1 + random(pets.length) } : {},
-        room: random(2) ? 2 + random(8) : undefined,
-        slots: 1 + random(6),
+        pairs: 1 + random(6),
       };
       const result = guide(pets, options);
       const gone = new Set(result.releases.map((r) => r.member.pet.id));
@@ -425,7 +417,19 @@ describe('advice that must not cost a pet or a gene', () => {
         bred.filter((id) => gone.has(id)),
         story,
       ).toEqual([]);
-      expect(result.uses.length, story).toBeLessThanOrEqual(Math.max(2, options.room ?? Number.POSITIVE_INFINITY));
+      // The free releases lose no gene, all together.
+      const has = (list: GuidePet[], i: number) => list.some((p) => (p.copies[i] ?? 0) > 0);
+      const left = pets.filter((p) => !gone.has(p.id));
+      expect(
+        IDS.filter((_, i) => has(pets, i) && !has(left, i)),
+        story,
+      ).toEqual([]);
+      // Each other release loses exactly the genes that go with it, in this order.
+      for (const c of result.costly) {
+        left.splice(left.indexOf(c.member.pet), 1);
+        const lost = IDS.flatMap((_, i) => ((c.member.pet.copies[i] ?? 0) > 0 && !has(left, i) ? [i] : []));
+        expect([...c.lost].sort(), story).toEqual(lost);
+      }
       for (const p of pets) {
         if (gone.has(p.id)) expect(foalAdvice(GENES, p, pets, options).keep, `${p.id} ${story}`).toBe(false);
       }

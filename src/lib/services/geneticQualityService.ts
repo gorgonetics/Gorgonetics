@@ -262,6 +262,8 @@ export interface SafeCullOptions {
    * genetic measure has no view on riding at all.
    */
   pinned?: Iterable<number>;
+  /** As `SafeCullOrderOptions.costFirst`: a cost that comes before the capability lost. */
+  costFirst?: (id: number, stay: readonly number[]) => readonly number[];
   /**
    * Pairs the player intends to breed once the slots are free. The walk
    * never releases an animal if that would leave fewer than this many of
@@ -464,6 +466,7 @@ export async function safeCullSet(opts: SafeCullOptions): Promise<SafeCullSet> {
   const excluded = new Set<number>([...pinned, ...protectedBest]);
   const order: SafeCullResult = safeCullOrder(loci, genes, population, {
     pinned: excluded,
+    costFirst: opts.costFirst,
     primaryTiebreak: primary,
     secondaryTiebreak: secondary,
     groupFloor: floor > 0 ? { group: sex, min: floor } : undefined,

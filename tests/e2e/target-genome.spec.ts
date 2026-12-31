@@ -251,13 +251,11 @@ test.describe('Next steps', () => {
     await expect(page.getByTestId('guide-pets').locator('tbody tr')).toHaveCount(2);
     await expect(page.getByTestId('guide-missing')).toContainText('Not in your stable');
 
-    // Every pet is in the plan, and the slots are the player's to set.
-    await expect(page.getByTestId('guide-room')).toContainText('The plan uses 2 of your 2 stabled pets');
-    await expect(page.getByTestId('guide-release')).toContainText('Can be released: 0 pets');
+    // Every pet is in the plan, and the only pair needs one space. The line itself is never released.
+    await expect(page.getByTestId('guide-room')).toContainText('This pair needs 1 empty space');
+    await expect(page.getByTestId('guide-room')).toContainText('The plan counts on 2 of your 2 stabled pets');
     await expect(page.getByTestId('guide-place')).toBeVisible();
-    await page.getByTestId('guide-slots').fill('9');
-    await page.getByTestId('guide-slots').blur();
-    await expect(page.getByTestId('guide-slots')).toHaveValue('9');
+    await expect(page.getByTestId('guide-spaces')).toHaveValue('1');
 
     await page.getByTestId('guide-check-pick').selectOption('Roach');
     await expect(page.getByTestId('guide-check-result')).toContainText('Keep');
