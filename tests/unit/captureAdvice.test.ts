@@ -256,4 +256,26 @@ describe('assessWildPet', () => {
     expect(result.advice[Gender.MALE].capture).toBe(false);
     expect(result.advice[Gender.MALE].info.map((r) => r.kind)).toEqual(['quality']);
   });
+
+  it('reads the active target only when it is given one', async () => {
+    await petService.uploadPet(genome('Kb M 50 50 50 50 50 50 50', { '01A1': 'R', '01A2': 'D' }));
+    await petService.uploadPet(genome('Kb F 50 50 50 50 50 50 50', { '01A1': 'R', '01A2': 'D' }));
+    const { pet_id } = await petService.uploadPet(genome('Wild Horse', { '01A1': 'R', '01A2': 'R' }));
+    const { items } = await petService.getAllPets();
+    const wild = items.find((p) => p.id === pet_id)!;
+
+    const plain = await assessWildPet({ wild, pets: items });
+    expect(plain.target).toBeNull();
+    expect(plain.advice[Gender.MALE]).toMatchObject({ target: null, capture: false });
+
+    const genes = new Map([['01A1', R] as const, ['01A2', R] as const]);
+    const result = await assessWildPet({ wild, pets: items, target: { genes, options: {} } });
+    const advice = result.advice[Gender.MALE];
+    expect(advice.capture).toBe(true);
+    expect(advice.target?.brings.map((b) => [result.target?.list[b.index].gene, b.kind])).toEqual([['01A2', 'new']]);
+
+    // Worth it, but the slots hold the line only.
+    const full = await assessWildPet({ wild, pets: items, target: { genes, options: { room: 2 } } });
+    expect(full.advice[Gender.MALE]).toMatchObject({ capture: false, target: { worth: true, room: { kind: 'full' } } });
+  });
 });

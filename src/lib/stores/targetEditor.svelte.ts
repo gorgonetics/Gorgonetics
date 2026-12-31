@@ -154,6 +154,11 @@ export const targetEditor = {
     failed = !listed;
   },
 
+  /** Wait until every edit so far is saved, for a reader of the stored targets. */
+  async settled(): Promise<void> {
+    await queue;
+  },
+
   /** Read everything again after the stored targets were replaced, as by a restore. Undo cannot reach past that. */
   async reload(): Promise<void> {
     histories = new Map();

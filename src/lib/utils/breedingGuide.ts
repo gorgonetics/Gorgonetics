@@ -30,9 +30,13 @@
  * Pure: no DB, no Svelte.
  */
 
+import type { ParsedGeneRecord } from '#lib/services/geneService.js';
+import { Gender, type Pet } from '#lib/types/index.js';
+import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
+import { lowerValues } from '#lib/utils/foalOutlook.js';
 import type { Allele } from '#lib/utils/geneticQuality.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
-import { type Targets, targetCopies } from '#lib/utils/targetGenome.js';
+import { geneWorth, type Targets, targetCopies } from '#lib/utils/targetGenome.js';
 
 /** Pairs a player can breed at the same time. */
 export const MAX_PARALLEL_PAIRS = 6;
@@ -132,6 +136,40 @@ export function pickLine(
   const leadFixed = genes.filter((_, i) => lead && copiesOf(lead, i) === 2).length;
   if (!lead || line.kept.length >= leadFixed * LINE_SHARE) return line;
   return lead.male ? lineOf(genes, lead, null) : lineOf(genes, null, lead);
+}
+
+/** Whether a pet can take part: a known gender and a saved genome. */
+export const canTakePart = (pet: Pet, loci: ReadonlyMap<number, PetLoci>) =>
+  loci.has(pet.id) && (pet.gender === Gender.MALE || pet.gender === Gender.FEMALE);
+
+/**
+ * The target genes by worth, and the animals that can take part. The line's
+ * attributes set which points are past 100 and count for less. A gene the
+ * table no longer has cannot be weighed, so it is left out.
+ */
+export function weighStable(input: {
+  targets: Targets;
+  genes: Readonly<Record<string, ParsedGeneRecord>>;
+  /** A scoring table, as for `geneWorth`. */
+  magnitudes: AttributeMagnitudes;
+  /** Lowercased attribute names of the species. */
+  attributes: readonly string[];
+  pets: readonly Pet[];
+  loci: ReadonlyMap<number, PetLoci>;
+  picked?: { sire?: number; dam?: number };
+}): { list: GuideGene[]; stable: GuidePet[] } {
+  const { targets, genes, magnitudes, attributes, pets, loci, picked } = input;
+  const wanted = new Map([...targets].filter(([gene]) => genes[gene]));
+  // In a set order, so that a tie gives the same line wherever the plan is made.
+  const usable = pets.filter((p) => canTakePart(p, loci)).sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+  const weigh = (values: Record<string, number>) =>
+    guideGenes(wanted, (gene, target) => geneWorth(genes[gene], gene, target, values, magnitudes));
+  // The order of the genes does not depend on their worth, so the animals stay as they are.
+  const plain = weigh({});
+  const stable = usable.map((p) => guidePet(p.id, p.gender === Gender.MALE, loci.get(p.id) ?? new Map(), plain));
+  const line = pickLine(plain, stable, picked);
+  const parents = usable.filter((p) => p.id === line.sire?.id || p.id === line.dam?.id);
+  return { list: parents.length > 0 ? weigh(lowerValues(attributes, parents)) : plain, stable };
 }
 
 // --- What each animal is for ---
@@ -309,7 +347,7 @@ const fixedWorth = (genes: readonly GuideGene[], pet: GuidePet) =>
   genes.reduce((sum, g, i) => sum + (copiesOf(pet, i) === 2 ? g.worth : 0), 0);
 
 /** Every kept gene, and more of the target fixed than the line animal it would replace. */
-const betters = (genes: readonly GuideGene[], m: Member, old: GuidePet | null) =>
+export const betters = (genes: readonly GuideGene[], m: Member, old: GuidePet | null) =>
   old !== null && old.id !== m.pet.id && toRecover(m) === 0 && fixedWorth(genes, m.pet) > fixedWorth(genes, old);
 
 /** The new genes that no other animal of a list has. */
