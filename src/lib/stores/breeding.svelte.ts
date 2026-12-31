@@ -6,7 +6,8 @@
  * user navigates away, but this state persists for the session.
  */
 
-import type { BreedingPairResult } from '#lib/types/index.js';
+import type { BreedingPairResult, Pet } from '#lib/types/index.js';
+import type { GuideOptions } from '#lib/utils/breedingGuide.js';
 import { DEFAULT_BREEDING_OBJECTIVE } from '#lib/utils/breedingObjectives.js';
 
 /**
@@ -104,6 +105,23 @@ export const breedingView = $state({
   scrollTop: 0,
   scrollLeft: 0,
 });
+
+/**
+ * What the player set for the guide towards a target. `room` is the stable
+ * slots for the target; the size of the stable is not known, so without them
+ * there is no limit.
+ */
+export function guideOptions(species: string, pets: readonly Pet[], room: number | undefined): GuideOptions {
+  return {
+    room: room ?? Number.POSITIVE_INFINITY,
+    // A benched pet is breeding already: it keeps its place, but is in no new pair.
+    busy: breedingView.benchedIds,
+    pinned: new Set(pets.filter((p) => p.starred).map((p) => p.id)),
+    picked: breedingView.guideLine[species],
+    first: breedingView.guideFirst[species],
+    slots: breedingView.parallelPairs,
+  };
+}
 
 /**
  * Toggle an animal's benched state. Reassigns the Set so `$state` tracks the

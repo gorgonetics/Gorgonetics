@@ -86,6 +86,15 @@ export async function getTargetGenome(id: number): Promise<TargetGenome | null> 
   return rows.length > 0 ? fromRow(rows[0]) : null;
 }
 
+/** The target a species is bred towards, or null when none is active. */
+export async function getActiveTargetGenome(species: string): Promise<TargetGenome | null> {
+  const rows = await getDb().select<TargetRow[]>(
+    'SELECT * FROM target_genomes WHERE species = $species AND is_active = $on',
+    { species: requireSpecies(species), on: 1 },
+  );
+  return rows.length > 0 ? fromRow(rows[0]) : null;
+}
+
 /** Save a new target and return its id. It is not active until `setActiveTargetGenome`. */
 export async function createTargetGenome(input: {
   species: string;

@@ -4,6 +4,7 @@ import { getSchemaVersion, runMigrations } from '#lib/services/migrationService.
 import {
   createTargetGenome,
   deleteTargetGenome,
+  getActiveTargetGenome,
   getTargetGenome,
   listTargetGenomes,
   renameTargetGenome,
@@ -107,5 +108,8 @@ describe('targetGenomeService', () => {
     expect(rows.map((r) => r.id).sort()).toEqual([b, bee].sort());
     expect(await setActiveTargetGenome(999)).toBe(false);
     expect((await getTargetGenome(b))?.active).toBe(true);
+    expect((await getActiveTargetGenome('horse'))?.name).toBe('B');
+    await deleteTargetGenome(b);
+    expect(await getActiveTargetGenome('horse')).toBeNull();
   });
 });

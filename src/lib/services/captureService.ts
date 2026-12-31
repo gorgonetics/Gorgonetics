@@ -21,6 +21,7 @@ import {
 import { type BreedingPairResult, Gender, type Pet } from '#lib/types/index.js';
 import { type AttributeMagnitudes, EMPTY_MAGNITUDES, hasMagnitudes, magnitudeOf } from '#lib/utils/attributePoints.js';
 import { type BaselineReading, buildEffectSlots, type EffectSlot } from '#lib/utils/attributeStudy.js';
+import { type GuideGene, type GuideOptions, guidePet, weighStable } from '#lib/utils/breedingGuide.js';
 import {
   type BreedingComparison,
   type CaptureAdvice,
@@ -30,6 +31,7 @@ import {
   onAttributes,
   targetsSupplied,
 } from '#lib/utils/captureAdvice.js';
+import { targetAdvice } from '#lib/utils/captureTarget.js';
 import {
   breedReachFor,
   capabilityShare,
@@ -41,8 +43,9 @@ import {
 import { neverSeenAlleles, withDeclaredEffect } from '#lib/utils/neverSeen.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
 import { type AttributeProjection, projectAttributes } from '#lib/utils/projectedAttributes.js';
+import type { Targets } from '#lib/utils/targetGenome.js';
 import { getAllAttributeNames, normalizeSpecies } from './configService.js';
-import { getGeneEffectsCached, getParsedGenesCached } from './geneService.js';
+import { getGeneEffectsCached, getParsedGenesCached, type ParsedGeneRecord } from './geneService.js';
 import { lociBySex } from './geneticQualityService.js';
 
 export interface CaptureAssessment {
@@ -54,6 +57,21 @@ export interface CaptureAssessment {
   allTargets: HuntTarget[];
   /** The advice if the wild animal is of each sex. */
   advice: Record<Gender, CaptureAdvice>;
+  /** What the advice on the active target was read from. `null` when there is none. */
+  target: TargetReading | null;
+}
+
+export interface TargetReading {
+  /** The target genes, which the advice names by index. */
+  list: GuideGene[];
+  /** The gene table of the species. */
+  genes: Readonly<Record<string, ParsedGeneRecord>>;
+  magnitudes: AttributeMagnitudes;
+  /** The effect sizes could not be read, so every effect counts the same. */
+  sizesFailed: boolean;
+  wildLoci: PetLoci;
+  /** The genomes of the stabled animals. */
+  stableLoci: ReadonlyMap<number, PetLoci>;
 }
 
 export interface AssessWildOptions {
@@ -66,6 +84,8 @@ export interface AssessWildOptions {
   pins?: ReadonlySet<string>;
   /** Attributes the player breeds for; empty or omitted for all. */
   wanted?: ReadonlySet<string>;
+  /** The active target genome, and what the player set for the guide towards it. */
+  target?: { genes: Targets; options: GuideOptions } | null;
 }
 
 /**
@@ -139,6 +159,7 @@ async function compareBreeding(
 export async function assessWildPet(opts: AssessWildOptions): Promise<CaptureAssessment> {
   const species = normalizeSpecies(opts.wild.species);
   const pool = opts.pets.filter((p) => p.stabled && !p.wild && normalizeSpecies(p.species) === species);
+  let sizesFailed = false;
   // The study solve is the slow part on a session's first open, so it starts
   // with the other reads rather than after them.
   const [loci, parsed, effects, lookup, known] = await Promise.all([
@@ -146,7 +167,10 @@ export async function assessWildPet(opts: AssessWildOptions): Promise<CaptureAss
     getParsedGenesCached(species),
     getGeneEffectsCached(species),
     loadRarityLookup(populationForTier('stabled', opts.pets), species),
-    attributeMagnitudesFor(species).catch(() => EMPTY_MAGNITUDES),
+    attributeMagnitudesFor(species).catch(() => {
+      sizesFailed = true;
+      return EMPTY_MAGNITUDES;
+    }),
   ]);
   const genes = parsed as Readonly<Record<string, ScoredGene>>;
   const wildLoci: PetLoci = loci.get(opts.wild.id) ?? new Map();
@@ -173,6 +197,28 @@ export async function assessWildPet(opts: AssessWildOptions): Promise<CaptureAss
   ]);
   const breedingFor = (sex: Gender) => (sex === Gender.MALE ? maleBreeding : femaleBreeding);
 
+  const stableLoci = new Map(scoredPool.map((p) => [p.id, loci.get(p.id) as PetLoci]));
+  const weighed = opts.target
+    ? weighStable({
+        targets: opts.target.genes,
+        genes: parsed,
+        magnitudes: known,
+        attributes: getAllAttributeNames(species).map((a) => a.toLowerCase()),
+        pets: scoredPool,
+        loci: stableLoci,
+        picked: opts.target.options.picked,
+      })
+    : null;
+  const targetFor = (sex: Gender) =>
+    weighed && weighed.list.length > 0 && loci.has(opts.wild.id)
+      ? targetAdvice(
+          weighed.list,
+          guidePet(opts.wild.id, sex === Gender.MALE, wildLoci, weighed.list),
+          weighed.stable,
+          opts.target?.options,
+        )
+      : null;
+
   const meaningful = hasMeaningfulPopulation(scoredPool.length + 1);
   const weight = breedReachFor(genes, opts.focusBreed, opts.breedLockWeight);
   const ids = [...scoredPool.map((p) => p.id), opts.wild.id];
@@ -192,6 +238,7 @@ export async function assessWildPet(opts: AssessWildOptions): Promise<CaptureAss
       neverSeen,
       quality: meaningful && weakest !== null ? { share: shares.get(opts.wild.id) ?? 0, weakest } : null,
       breeding: breedingFor(sex),
+      target: targetFor(sex),
     });
   };
 
@@ -203,6 +250,9 @@ export async function assessWildPet(opts: AssessWildOptions): Promise<CaptureAss
       Gender,
       CaptureAdvice
     >,
+    target: weighed
+      ? { list: weighed.list, genes: parsed, magnitudes: known, sizesFailed, wildLoci, stableLoci }
+      : null,
   };
 }
 

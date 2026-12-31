@@ -3,25 +3,29 @@
  * Capture: capture or let go the wild animal just analysed (#367).
  *
  * A capture starts a cooldown and stable space is small, so the view answers
- * one question for the latest wild import only. Only a pinned hunt allele
- * suggests a capture: the player picks the attributes they breed for, pins
- * the alleles they want from the hunt list, and everything else the animal
- * brings is shown as information. With auto-import on it follows the game:
+ * one question for the latest wild import only. A pinned hunt allele, a better
+ * parent or what the active target genome needs (#674) suggests a capture: the
+ * player picks the attributes they breed for, pins the alleles they want from
+ * the hunt list, and everything else the animal brings is shown as information. With auto-import on it follows the game:
  * each new wild file replaces the animal shown. The sex is read in the game;
  * until it is set here, the advice is shown for both, since a recessive
  * allele is needed only by the sex that lacks it.
  */
+import TargetHint from '#lib/components/capture/TargetHint.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import PageHeader from '#lib/components/shared/PageHeader.svelte';
 import PetActions from '#lib/components/shared/PetActions.svelte';
 import { assessWildPet, projectWildAttributes } from '#lib/services/captureService.js';
-import { getAllAttributeNames, normalizeSpecies } from '#lib/services/configService.js';
+import { getAllAttributeNames, getAllAttributes, normalizeSpecies } from '#lib/services/configService.js';
 import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { studyInputsKey } from '#lib/services/studyService.js';
+import { getActiveTargetGenome } from '#lib/services/targetGenomeService.js';
+import { guideOptions } from '#lib/stores/breeding.svelte.js';
 import { captureView } from '#lib/stores/capture.svelte.js';
 import { myPetsView, requestOpenPet } from '#lib/stores/mypets.svelte.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
+import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, GeneType } from '#lib/types/index.js';
 import {
   type BreedingComparison,
@@ -32,6 +36,8 @@ import {
   type HuntAllele,
   pinKey,
 } from '#lib/utils/captureAdvice.js';
+import { type AdviceWords, verdictText } from '#lib/utils/captureTarget.js';
+import { effectText, targetEffect } from '#lib/utils/foalOutlook.js';
 import { parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
 import type { AttributeProjection } from '#lib/utils/projectedAttributes.js';
@@ -72,10 +78,44 @@ const stableIds = $derived(
     .map((p) => p.id)
     .join(','),
 );
+
+/** The target the species is bred towards. An edit that is still being saved is waited for. */
+const activeTarget = keyedResource(
+  () => species || null,
+  async (key) => {
+    await targetEditor.settled();
+    return { target: await getActiveTargetGenome(key) };
+  },
+);
+const target = $derived(activeTarget.value?.target ?? null);
+const targetSlots = $derived((($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>)[species]);
+const targetOptions = $derived(
+  guideOptions(
+    species,
+    $pets.filter((p) => p.stabled),
+    targetSlots,
+  ),
+);
+/** What the advice on the target depends on. */
+const targetKey = $derived(
+  target
+    ? JSON.stringify([
+        target.id,
+        target.updatedAt,
+        targetSlots,
+        targetOptions.picked,
+        targetOptions.first,
+        targetOptions.slots,
+        [...(targetOptions.busy ?? [])],
+        [...(targetOptions.pinned ?? [])],
+      ])
+    : '',
+);
+
 const assessment = keyedResource(
   () =>
-    wild
-      ? `${wild.id}|${focusBreed}|${breedLockWeight ?? 'auto'}|${stableIds}|${pinList.join(',')}|${wantedList.join(',')}`
+    wild && (activeTarget.value || activeTarget.error)
+      ? `${wild.id}|${focusBreed}|${breedLockWeight ?? 'auto'}|${stableIds}|${pinList.join(',')}|${wantedList.join(',')}|${targetKey}`
       : null,
   () =>
     assessWildPet({
@@ -85,6 +125,7 @@ const assessment = keyedResource(
       breedLockWeight,
       pins,
       wanted,
+      target: target && { genes: target.genes, options: targetOptions },
     }),
 );
 
@@ -190,6 +231,33 @@ const shown = $derived.by((): { sex: Gender; advice: CaptureAdvice }[] => {
   return sexes.map((s) => ({ sex: s, advice: value.advice[s] }));
 });
 
+const words = $derived.by((): AdviceWords => {
+  const reading = assessment.value?.target;
+  const names = new Map($pets.map((p) => [p.id, p.name]));
+  const id = (i: number) => reading?.list[i].gene ?? '';
+  return {
+    targetName: target?.name ?? '',
+    foal: species === 'horse' ? 'foal' : 'offspring',
+    foals: species === 'horse' ? 'foals' : 'offspring',
+    nameOf: (petId) => names.get(petId) ?? '',
+    id,
+    gene: (i) => `${id(i)} (${targetEffectText(i)})`,
+  };
+});
+function targetEffectText(i: number): string {
+  const reading = assessment.value?.target;
+  if (!reading) return '';
+  const { gene, target: version } = reading.list[i];
+  const attributes = getAllAttributes(species);
+  return effectText(
+    targetEffect(reading.genes[gene], gene, version, reading.magnitudes),
+    (key) => attributes[key]?.name ?? capitalize(key),
+  );
+}
+const onTarget = $derived(
+  shown.flatMap(({ sex: s, advice }) => (advice.target ? [{ sex: s, target: advice.target }] : [])),
+);
+
 async function setSex(next: Gender): Promise<void> {
   if (!wild) return;
   const id = wild.id;
@@ -270,7 +338,7 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
 
 <div class="capture-view" data-testid="capture-view">
   <h2 class="sr-only">Capture</h2>
-  <PageHeader subtitle="Capture or let go the wild horse you just analysed. A capture is suggested only for an allele you pinned, or when it is a better parent than your weakest horse of its sex: a capture starts a cooldown, and stable space is small." />
+  <PageHeader subtitle="Capture or let go the wild horse you just analysed. A capture is suggested only for an allele you pinned, {target ? 'for what your active target needs, ' : ''}or when it is a better parent than your weakest horse of its sex: a capture starts a cooldown, and stable space is small." />
 
   <div class="cv-body">
     {#if !wild}
@@ -313,6 +381,9 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
         {:else if !assessment.value}
           <p class="cv-muted">Reading the horse against your stable…</p>
         {:else}
+          {#if activeTarget.error}
+            <p class="cv-error" role="alert">Could not read your active target, so it is left out here.</p>
+          {/if}
           {#if !sex}
             <p class="cv-muted">Set its sex to see one answer. A recessive allele is needed only by the sex that lacks it.</p>
           {/if}
@@ -323,6 +394,12 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
                   {#if !sex}<span class="cv-as">As a {sexWord(s)}:</span>{/if}
                   <strong>{advice.capture ? 'Capture' : 'Let go'}</strong>
                 </div>
+                {#if advice.target}
+                  {@const text = verdictText(advice.target, words)}
+                  <p class="cv-why" class:met={advice.target.worth} data-testid="capture-target-verdict">
+                    🎯 {text.title}. {text.why}
+                  </p>
+                {/if}
                 <p class="cv-why" class:met={advice.pinned.length > 0} data-testid="capture-why">{pinWhy(advice)}</p>
                 {#if advice.pinned.length > 0}
                   <span class="cv-chips">
@@ -365,6 +442,16 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
             Foal totals are the genetic part of the expected attribute total for one generation, ranked as the Breed tab ranks pairs.
             Highlighted alleles are breed-generic. After a capture, import its gene file: this entry becomes the stabled horse.
           </p>
+          {#if target && assessment.value.target && onTarget.length > 0}
+            <TargetHint
+              breed={target.breed}
+              reading={assessment.value.target}
+              shown={onTarget}
+              {words}
+              slots={targetSlots}
+              effect={targetEffectText}
+            />
+          {/if}
         {/if}
 
         <div class="cv-projection" data-testid="capture-projection">

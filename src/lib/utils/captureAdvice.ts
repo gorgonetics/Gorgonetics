@@ -3,7 +3,7 @@
  *
  * A capture starts a cooldown, stable space is small, and a wild animal's own
  * attributes are usually poor, so it is worth a capture only for what it
- * would pass on. Two things trigger a capture:
+ * would pass on. Three things trigger a capture:
  *
  *  - **A pinned hunt allele** — the player pins the alleles they want from
  *    the hunt list, and the animal carries one the stable still lacks for
@@ -13,6 +13,9 @@
  *    stabled parent of its sex. It would earn the place of that animal, not beat the stable's best
  *    pair. One generation only: a wild animal's negatives weigh on its first
  *    foals, so this is a strict test.
+ *
+ *  - **The target genome** — the species has an active one, and the animal is
+ *    worth a capture for it (`captureTarget`), even when its slots are full.
  *
  * Everything else is shown as information, because with a small stable nearly
  * every animal brings something:
@@ -29,6 +32,7 @@
  */
 
 import { Gender, GeneType } from '#lib/types/index.js';
+import type { TargetAdvice } from '#lib/utils/captureTarget.js';
 import {
   type Allele,
   type BenefitSlot,
@@ -186,12 +190,14 @@ export type CaptureInfo =
   | { kind: 'quality'; share: number; weakest: { id: number; name: string; share: number } };
 
 export interface CaptureAdvice {
-  /** True when it brings a pinned allele or breeds better foals. */
+  /** True when it brings a pinned allele, breeds better foals or is worth one for the target. */
   capture: boolean;
   /** The pinned hunt targets it brings for its sex. */
   pinned: HuntTarget[];
   /** The breeding comparison, whether or not it triggers. `null` when nothing could be ranked. */
   breeding: BreedingComparison | null;
+  /** What it is worth for the active target genome. `null` when there is none. */
+  target: TargetAdvice | null;
   info: CaptureInfo[];
 }
 
@@ -211,6 +217,7 @@ export interface CaptureAdviceInput {
    */
   quality: { share: number; weakest: { id: number; name: string; share: number } } | null;
   breeding?: BreedingComparison | null;
+  target?: TargetAdvice | null;
 }
 
 export function captureAdvice({
@@ -220,6 +227,7 @@ export function captureAdvice({
   neverSeen,
   quality,
   breeding = null,
+  target = null,
 }: CaptureAdviceInput): CaptureAdvice {
   const pinned = supplied.filter((t) => pins.has(pinKey(t.geneId, t.allele)));
   const info: CaptureInfo[] = [];
@@ -231,6 +239,6 @@ export function captureAdvice({
   const unseen = neverSeen.filter((a) => !listed.has(pinKey(a.geneId, a.allele)));
   if (unseen.length > 0) info.push({ kind: 'never-seen', alleles: unseen });
   if (quality !== null) info.push({ kind: 'quality', share: quality.share, weakest: quality.weakest });
-  const capture = pinned.length > 0 || (breeding !== null && breedsBetter(breeding));
-  return { capture, pinned, breeding, info };
+  const capture = pinned.length > 0 || (breeding !== null && breedsBetter(breeding)) || target?.worth === true;
+  return { capture, pinned, breeding, target, info };
 }

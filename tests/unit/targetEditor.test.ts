@@ -44,6 +44,14 @@ describe('targetEditor', () => {
     expect(targetEditor.canUndo).toBe(true);
   });
 
+  it('settles once every edit is stored', async () => {
+    await targetEditor.create();
+    targetEditor.edit({ breed: null, genes: genes({ '01A1': 'R' }) });
+    await targetEditor.settled();
+    const [saved] = await listTargetGenomes('horse');
+    expect(Object.fromEntries(saved.genes)).toEqual({ '01A1': 'R' });
+  });
+
   it('a new edit drops what could be redone', async () => {
     await targetEditor.create();
     targetEditor.edit({ breed: null, genes: genes({ '01A1': 'R' }) });

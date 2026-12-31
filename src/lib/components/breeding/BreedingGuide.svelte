@@ -11,7 +11,7 @@ import StatusPane from '#lib/components/shared/StatusPane.svelte';
 import { getAllAttributes } from '#lib/services/configService.js';
 import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { localPetsRevision } from '#lib/services/petService.js';
-import { breedingView } from '#lib/stores/breeding.svelte.js';
+import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
@@ -19,25 +19,23 @@ import {
   averageFixed,
   buildGuide,
   type Cross,
+  canTakePart,
   fixedCount,
   foalAdvice,
   type GuideGene,
-  type GuidePet,
-  guideGenes,
-  guidePet,
   MAX_PARALLEL_PAIRS,
   type Member,
   type Phase,
-  pickLine,
   type Release,
   type Role,
   recoveryCost,
+  weighStable,
 } from '#lib/utils/breedingGuide.js';
-import { effectText, lowerValues, percent, rounded, targetEffect } from '#lib/utils/foalOutlook.js';
+import { effectText, percent, rounded, targetEffect } from '#lib/utils/foalOutlook.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
 import { capitalize, pluralise } from '#lib/utils/string.js';
-import { geneWorth, type Targets } from '#lib/utils/targetGenome.js';
+import type { Targets } from '#lib/utils/targetGenome.js';
 
 interface Props {
   species: string;
@@ -84,10 +82,7 @@ const lociById = $derived<ReadonlyMap<number, PetLoci>>(lociRes.value ?? new Map
 const petById = $derived(new Map(pets.map((p) => [p.id, p])));
 const nameOf = (id: number | undefined) => petById.get(id ?? -1)?.name ?? '';
 
-/** Pets that can take part: a known gender and a saved genome. */
-const usable = $derived(
-  pets.filter((p) => lociById.has(p.id) && (p.gender === Gender.MALE || p.gender === Gender.FEMALE)),
-);
+const usable = $derived(pets.filter((p) => canTakePart(p, lociById)));
 const benched = $derived(pets.filter((p) => breedingView.benchedIds.has(p.id)).length);
 const noGender = $derived(pets.filter((p) => p.gender !== Gender.MALE && p.gender !== Gender.FEMALE).length);
 
@@ -108,27 +103,20 @@ function setRoom(input: HTMLInputElement): void {
   input.value = value >= 2 ? String(value) : '';
 }
 
-const options = $derived({
-  room,
-  // A benched pet is breeding already: it keeps its place, but is in no new pair.
-  busy: breedingView.benchedIds,
-  pinned: new Set(pets.filter((p) => p.starred).map((p) => p.id)),
-  picked: breedingView.guideLine[species],
-  first: breedingView.guideFirst[species],
-  slots: breedingView.parallelPairs,
-});
-const animals = (list: readonly GuideGene[]): GuidePet[] =>
-  usable.map((p) => guidePet(p.id, p.gender === Gender.MALE, lociById.get(p.id) ?? new Map(), list));
-/** Genes by worth. The line's attributes set which points are past 100 and count for less. */
-const list = $derived.by(() => {
-  const weigh = (values: Record<string, number>) =>
-    guideGenes(wanted, (gene, target) => geneWorth(genes[gene], gene, target, values, magnitudes));
-  const plain = weigh({});
-  const line = pickLine(plain, animals(plain), options.picked);
-  const parents = [line.sire, line.dam].map((p) => petById.get(p?.id ?? -1)).filter((p): p is Pet => p !== undefined);
-  return parents.length > 0 ? weigh(lowerValues(Object.keys(attributes), parents)) : plain;
-});
-const stable = $derived(animals(list));
+const options = $derived(guideOptions(species, pets, ownSlots));
+const weighed = $derived(
+  weighStable({
+    targets: wanted,
+    genes,
+    magnitudes,
+    attributes: Object.keys(attributes),
+    pets,
+    loci: lociById,
+    picked: options.picked,
+  }),
+);
+const list = $derived(weighed.list);
+const stable = $derived(weighed.stable);
 const guide = $derived(buildGuide(list, stable, options));
 const line = $derived(guide.line);
 const busyInPlan = $derived(guide.uses.some((u) => breedingView.benchedIds.has(u.member.pet.id)));
