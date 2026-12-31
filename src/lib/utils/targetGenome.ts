@@ -18,7 +18,6 @@ import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { GeneType } from '#lib/types/index.js';
 import { type AttributeMagnitudes, EMPTY_MAGNITUDES, magnitudeOf } from '#lib/utils/attributePoints.js';
 import type { Expression } from '#lib/utils/attributeStudy.js';
-import { offspringDistribution } from '#lib/utils/breedingGenetics.js';
 import { fromGeneId } from '#lib/utils/geneAnalysis.js';
 import { type Allele, isBreedGeneric } from '#lib/utils/geneticQuality.js';
 import { compareGeneIds } from '#lib/utils/lociCodec.js';
@@ -318,46 +317,3 @@ export function animalProgress(loci: PetLoci, targets: Targets): AnimalProgress 
   }
   return progress;
 }
-
-/** Copies still to replace: two per blocked gene, one per carrier. Zero is on target. */
-export const allelesToGo = (p: AnimalProgress) => 2 * p.blocked.length + p.carrier;
-
-export interface PairOutlook {
-  /** P(the foal is on target at every gene). */
-  pOnTarget: number;
-  /** P(the foal has exactly `k` alleles to go), by `k`. */
-  toGo: number[];
-  /** Expected genes on target in the foal. */
-  expected: number;
-  /** Genes no foal of the pair can reach. */
-  blocked: string[];
-}
-
-/** One foal of a pair against the target. Genes either parent hides are left out. */
-export function pairOutlook(a: PetLoci, b: PetLoci, targets: Targets): PairOutlook {
-  let pOnTarget = 1;
-  let expected = 0;
-  const blocked: string[] = [];
-  // Alleles to go is a sum of independent per-gene counts (0, 1 or 2), so its
-  // distribution is an exact convolution.
-  let toGo = [1];
-  for (const [gene, target] of targets) {
-    const dist = offspringDistribution(a.get(gene) ?? GeneType.UNKNOWN, b.get(gene) ?? GeneType.UNKNOWN);
-    if (dist.unknown > 0) continue;
-    const p = dist[target];
-    if (p === 0) blocked.push(gene);
-    pOnTarget *= p;
-    expected += p;
-    const step = [p, dist.x, target === GeneType.RECESSIVE ? dist.D : dist.R];
-    const next = new Array<number>(toGo.length + 2).fill(0);
-    toGo.forEach((q, k) => {
-      for (let i = 0; i < 3; i++) next[k + i] += q * step[i];
-    });
-    toGo = next;
-  }
-  return { pOnTarget, toGo, expected, blocked };
-}
-
-/** P(fewer than `k` alleles to go): a foal closer than an animal `k` away. */
-export const closerThan = (toGo: readonly number[], k: number) =>
-  toGo.slice(0, Math.max(0, k)).reduce((a, b) => a + b, 0);
