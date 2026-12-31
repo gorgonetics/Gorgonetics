@@ -55,6 +55,13 @@ describe('targetGenomeService', () => {
     expect(listed[0].genes.size).toBe(0);
   });
 
+  it('lists the other targets when one has unreadable genes', async () => {
+    const bad = await createTargetGenome({ species: 'horse', name: 'Bad' });
+    await createTargetGenome({ species: 'horse', name: 'Good' });
+    await getDb().execute('UPDATE target_genomes SET genes = $genes WHERE id = $id', { genes: '{"01A1":', id: bad });
+    expect((await listTargetGenomes('horse')).map((t) => t.name)).toEqual(['Good']);
+  });
+
   it('updates genes, renames and deletes', async () => {
     const id = await createTargetGenome({ species: 'horse', name: 'A' });
     expect(await updateTargetGenes(id, new Map([['02A1', 'D']]))).toBe(true);

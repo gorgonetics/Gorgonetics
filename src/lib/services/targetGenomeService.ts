@@ -62,13 +62,23 @@ function requireName(name: string): string {
   return trimmed;
 }
 
-/** Every target of a species, oldest first. */
+/**
+ * Every target of a species, oldest first. One with unreadable genes is left
+ * out, so that it does not hide the others.
+ */
 export async function listTargetGenomes(species: string): Promise<TargetGenome[]> {
   const rows = await getDb().select<TargetRow[]>(
     'SELECT * FROM target_genomes WHERE species = $species ORDER BY created_at, id',
     { species: requireSpecies(species) },
   );
-  return rows.map(fromRow);
+  return rows.flatMap((row) => {
+    try {
+      return [fromRow(row)];
+    } catch (err) {
+      console.warn('Skipped a saved target genome:', err);
+      return [];
+    }
+  });
 }
 
 export async function getTargetGenome(id: number): Promise<TargetGenome | null> {

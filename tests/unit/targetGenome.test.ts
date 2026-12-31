@@ -8,18 +8,15 @@ import { parsedEffectColumns } from '#lib/utils/geneAnalysis.js';
 import type { Allele } from '#lib/utils/geneticQuality.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
 import {
-  allelesToGo,
   animalProgress,
   bestTarget,
   betterVersion,
   chromosomeProgress,
-  closerThan,
   decodeTargets,
   encodeTargets,
   genesInScope,
   geneWorth,
   locusStatus,
-  pairOutlook,
   targetCopies,
   targetFromPet,
   targetGains,
@@ -202,31 +199,12 @@ describe('chromosomeProgress', () => {
   });
 });
 
-describe('an animal and a pair against any target map', () => {
+describe('an animal against any target map', () => {
   const targets = targetsOf({ '01A1': R, '01A2': R, '02A1': D });
 
   it('counts genes on target, carried, blocked and hidden', () => {
     const progress = animalProgress(loci({ '01A1': R, '01A2': x, '02A1': R }), targets);
     expect(progress).toEqual({ onTarget: 1, carrier: 1, blocked: ['02A1'], hidden: 0 });
-    expect(allelesToGo(progress)).toBe(3);
     expect(animalProgress(loci({ '01A1': U }), targets).hidden).toBe(3);
-  });
-
-  it('gives the spread of alleles to go in a foal', () => {
-    const result = pairOutlook(
-      loci({ '01A1': R, '01A2': x, '02A1': x }),
-      loci({ '01A1': R, '01A2': R, '02A1': x }),
-      targets,
-    );
-    expect(result.pOnTarget).toBe(0.125);
-    expect(result.expected).toBe(1.75);
-    expect(result.toGo).toEqual([0.125, 0.375, 0.375, 0.125, 0, 0, 0]);
-    expect(closerThan(result.toGo, 2)).toBe(0.5);
-    expect(closerThan(result.toGo, 0)).toBe(0);
-  });
-
-  it('names blocked genes and leaves out hidden ones', () => {
-    const result = pairOutlook(loci({ '01A1': D, '01A2': U }), loci({ '01A1': R, '01A2': R }), targets);
-    expect(result).toMatchObject({ pOnTarget: 0, blocked: ['01A1'], expected: 0 });
   });
 });
