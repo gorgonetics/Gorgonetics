@@ -458,7 +458,8 @@ const TARGET_COLUMNS = ['species', 'name', 'breed', 'genes', 'is_active', 'creat
 /**
  * Restore the saved target genomes, with the pets. As for PET_SIDE_TABLES, an
  * archive without the file (schema before v28) or with a damaged one leaves
- * the stored targets alone, and merge keeps what is already stored.
+ * the stored targets alone, and merge keeps what is already stored. A file
+ * whose targets are all malformed counts as damaged.
  *
  * A target has no content hash, so merge knows it by its species and creation
  * time, which a rename or an edit does not change. A species keeps its active
@@ -513,6 +514,8 @@ async function importTargetGenomes(zip: JSZip, options: ImportOptions): Promise<
     }
     rows.push(row);
   }
+
+  if (rows.length === 0 && parsed.length > 0) return;
 
   const statements: TxStatement[] = [];
   if (options.mode === 'replace') statements.push({ sql: 'DELETE FROM target_genomes' });

@@ -708,6 +708,20 @@ describe('Backup Service', () => {
       expect(await listTargetGenomes('horse')).toHaveLength(1);
     });
 
+    it('a replace restore whose targets are all malformed deletes none', async () => {
+      await seed();
+      const zip = await JSZip.loadAsync(await exportToBytes());
+      const row = JSON.parse((await zip.file('target_genomes.json')?.async('string')) ?? '')[0];
+      const restore = async (rows: unknown[]) => {
+        zip.file('target_genomes.json', JSON.stringify(rows));
+        await importDatabase(await zip.generateAsync({ type: 'uint8array' }), opts('replace'));
+        return (await listTargetGenomes('horse')).length;
+      };
+      expect(await restore([{ ...row, genes: '{"01A1":"x"}' }])).toBe(1);
+      // An empty list is a backup of no targets.
+      expect(await restore([])).toBe(0);
+    });
+
     it('an older or damaged backup leaves the stored targets alone', async () => {
       await seed();
       const older = await buildZip({ pets: [samplePet], metaOverrides: { schema_version: 27 } });

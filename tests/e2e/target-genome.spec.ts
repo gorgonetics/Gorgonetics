@@ -66,6 +66,20 @@ test.describe('Target genome editor', () => {
     await expect(set).toHaveCount(0);
   });
 
+  test('the up and down arrows stay in the same column', async ({ page }) => {
+    await openTargets(page);
+    await createTarget(page);
+    // Chromosomes have different numbers of genes.
+    await cell(page, '02A1').focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(cell(page, '01A1')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(cell(page, '03A1')).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(cell(page, '02A1')).toBeFocused();
+  });
+
   test('starts from the best genes, undoes and redoes', async ({ page }) => {
     await openTargets(page);
     await createTarget(page);

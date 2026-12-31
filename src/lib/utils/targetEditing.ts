@@ -8,7 +8,7 @@
 import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { GeneType } from '#lib/types/index.js';
 import { type AttributeMagnitudes, EMPTY_MAGNITUDES } from '#lib/utils/attributePoints.js';
-import type { Allele } from '#lib/utils/geneticQuality.js';
+import { type Allele, isBreedGeneric } from '#lib/utils/geneticQuality.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
 import { type Targets, versionEffect } from '#lib/utils/targetGenome.js';
 
@@ -97,10 +97,14 @@ export interface TargetGains {
   hidden: number;
 }
 
+/** A mixed gene expresses its dominant version. */
+const expressedVersion = (type: GeneType) => (type === GeneType.RECESSIVE ? GeneType.RECESSIVE : GeneType.DOMINANT);
+
 /**
  * What an animal's attributes would gain if its genes matched the target.
  * Genes left at "any" stay as the animal has them. `inactive` says which genes
- * do nothing for the animal (another breed's).
+ * do nothing for the animal (another breed's). `breed` is the target's: an
+ * animal of another one loses the effects of its own breed's genes.
  *
  * `magnitudes` must be a scoring table, as for `targetGains`.
  */
@@ -110,6 +114,7 @@ export function gainsOver(
   genes: Readonly<Record<string, ParsedGeneRecord>>,
   magnitudes: AttributeMagnitudes = EMPTY_MAGNITUDES,
   inactive: (gene: ParsedGeneRecord) => boolean = () => false,
+  breed: string | null = null,
 ): TargetGains {
   const byAttribute = new Map<string, AttributeGain>();
   let hidden = 0;
@@ -129,12 +134,19 @@ export function gainsOver(
       hidden++;
       continue;
     }
-    // A mixed gene expresses its dominant version.
-    const expressed = type === GeneType.RECESSIVE ? GeneType.RECESSIVE : GeneType.DOMINANT;
+    const expressed = expressedVersion(type);
     const off = inactive(gene);
     if (expressed === target && !off) continue;
     add(versionEffect(gene, id, target, magnitudes), 1);
     if (!off) add(versionEffect(gene, id, expressed, magnitudes), -1);
+  }
+  if (breed) {
+    for (const [id, type] of loci) {
+      const gene = genes[id];
+      if (!gene || targets.has(id) || type === GeneType.UNKNOWN) continue;
+      if (isBreedGeneric(gene) || gene.breed === breed || inactive(gene)) continue;
+      add(versionEffect(gene, id, expressedVersion(type), magnitudes), -1);
+    }
   }
   return { byAttribute, hidden };
 }

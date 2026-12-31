@@ -34,7 +34,11 @@ interface Props {
   /** A gene got the focus. */
   onSelect: (gene: string) => void;
   /** Makes the chromosome numbers buttons. */
-  rowAction?: { label: (genes: readonly string[]) => string; run: (genes: readonly string[]) => void };
+  rowAction?: {
+    label: (genes: readonly string[]) => string;
+    run: (genes: readonly string[]) => void;
+    disabled?: boolean;
+  };
   testid?: string;
 }
 
@@ -80,6 +84,18 @@ $effect(() => {
   return () => ro.disconnect();
 });
 
+/** The cell above or below, or the nearest one when that chromosome has no gene there. */
+function cellInNextRow(cell: HTMLElement, step: 1 | -1): HTMLElement | null {
+  const column = (el: Element) => el.closest('td')?.cellIndex ?? 0;
+  const row = cell.closest('tr');
+  const next = step < 0 ? row?.previousElementSibling : row?.nextElementSibling;
+  const from = column(cell);
+  return Array.from(next?.querySelectorAll<HTMLElement>('.gene-cell[data-gene-id]') ?? []).reduce<HTMLElement | null>(
+    (best, el) => (best && Math.abs(column(best) - from) <= Math.abs(column(el) - from) ? best : el),
+    null,
+  );
+}
+
 // Delegated on the container, as the genome view does: the cells are the
 // controls and the container stays a plain wrapper.
 $effect(() => {
@@ -91,6 +107,11 @@ $effect(() => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       onActivate(cell.dataset.geneId ?? '');
+      return;
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      cellInNextRow(cell, event.key === 'ArrowUp' ? -1 : 1)?.focus();
       return;
     }
     const cells = Array.from(el.querySelectorAll<HTMLElement>('.gene-cell[data-gene-id]'));
@@ -125,7 +146,7 @@ $effect(() => {
           <td class="chromosome-label">
             {#if rowAction}
               {@const action = `${rowAction.label(row.genes)} chromosome ${row.chromosome}`}
-              <button type="button" class="row-btn" title={action} aria-label={action} onclick={() => rowAction.run(row.genes)}
+              <button type="button" class="row-btn" disabled={rowAction.disabled} title={action} aria-label={action} onclick={() => rowAction.run(row.genes)}
               >{row.chromosome}</button>
             {:else}
               <span class="row-name">{row.chromosome}</span>

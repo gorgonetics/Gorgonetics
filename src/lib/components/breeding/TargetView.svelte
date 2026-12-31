@@ -11,6 +11,7 @@ import GeneFilterPills from '#lib/components/shared/GeneFilterPills.svelte';
 import StatusPane from '#lib/components/shared/StatusPane.svelte';
 import { getAllAttributes, normalizeSpecies } from '#lib/services/configService.js';
 import { getGeneEffectsCached, getParsedGenesCached, isHorseBreedFiltered } from '#lib/services/geneService.js';
+import { localPetsRevision } from '#lib/services/petService.js';
 import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
 import { attributeMagnitudesFor, loadGeneImpact, studyInputsKey } from '#lib/services/studyService.js';
 import { breedingView } from '#lib/stores/breeding.svelte.js';
@@ -207,8 +208,7 @@ function finishRename(save: boolean): void {
 
 async function createTarget(): Promise<void> {
   breedingView.targetView = 'edit';
-  await targetEditor.create();
-  await startRename();
+  if ((await targetEditor.create()) !== undefined) await startRename();
 }
 
 async function deleteTarget(): Promise<void> {
@@ -228,13 +228,22 @@ const noneStabled = $derived(`No stabled ${capitalize(species)} pets`);
 let compareId = $state<number | null>(null);
 const comparePet = $derived(stabledPets.find((p) => p.id === compareId) ?? null);
 const compareLoci = keyedResource(
-  () => comparePet?.id,
-  async (id) => (await loadAllPetLoci([id])).get(id) ?? null,
+  // A pet's genome can be replaced under the same id.
+  () => (comparePet ? `${localPetsRevision()}|${comparePet.id}|${comparePet.content_hash}` : null),
+  async (key) => {
+    const id = Number(key.split('|')[1]);
+    return (await loadAllPetLoci([id])).get(id) ?? null;
+  },
 );
 const gains = $derived(
   comparePet && target && compareLoci.value
-    ? gainsOver(compareLoci.value, target.genes, genes, scoring, (gene) =>
-        isHorseBreedFiltered(species, comparePet.breed, gene.breed),
+    ? gainsOver(
+        compareLoci.value,
+        target.genes,
+        genes,
+        scoring,
+        (gene) => isHorseBreedFiltered(species, comparePet.breed, gene.breed),
+        breed,
       )
     : null,
 );
@@ -262,11 +271,21 @@ function effectNote(impact: SlotImpact): string {
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="target-view" data-testid="target-view" onkeydown={onKeydown}>
-  {#if targetEditor.error}
-    <div class="banner banner-error tv-banner" role="alert">{targetEditor.error}.</div>
+  {#if targetEditor.error && targetEditor.ready}
+    <div class="banner banner-error tv-banner" role="alert">
+      {targetEditor.error}.
+      <button type="button" class="tv-btn" onclick={() => targetEditor.dismissErrors()}>Dismiss</button>
+    </div>
   {/if}
   {#if table.error}
     <StatusPane variant="error" title="Could not load the gene table." />
+  {:else if targetEditor.failed && !targetEditor.ready}
+    <StatusPane
+      variant="error"
+      title="Could not read your saved targets."
+      actionLabel="Try again"
+      onAction={() => void targetEditor.load(species)}
+    />
   {:else if !targetEditor.ready || !table.value}
     <StatusPane variant="loading" body="Loading targets…" />
   {:else if !target}
@@ -338,6 +357,7 @@ function effectNote(impact: SlotImpact): string {
           <select
             class="tv-select"
             data-testid="target-scope"
+            disabled={sizes.loading}
             value={breed ?? ''}
             onchange={(e) => setBreed(e.currentTarget.value || null)}
           >
@@ -355,6 +375,8 @@ function effectNote(impact: SlotImpact): string {
           class="tv-select"
           data-testid="target-start"
           aria-label="Start from"
+          disabled={sizes.loading}
+          title={sizes.loading ? 'Reading the effect sizes…' : undefined}
           value=""
           onchange={(e) => {
             const choice = e.currentTarget.value;
@@ -403,6 +425,11 @@ function effectNote(impact: SlotImpact): string {
         pets={stabledPets}
       />
     {:else}
+    {#if sizes.error}
+      <div class="banner banner-error tv-banner" role="alert">
+        Could not load the effect sizes, so the better version of a gene goes by its sign alone.
+      </div>
+    {/if}
     {#if startError}<div class="banner banner-error tv-banner" role="alert">{startError}</div>{/if}
 
     <GeneFilterPills
@@ -435,6 +462,7 @@ function effectNote(impact: SlotImpact): string {
         onActivate={step}
         onSelect={(gene) => { selected = gene; }}
         rowAction={{
+          disabled: sizes.loading,
           label: (row) => (isRowBest(target.genes, row, best) ? 'Clear' : 'Set the best genes of'),
           run: setRow,
         }}

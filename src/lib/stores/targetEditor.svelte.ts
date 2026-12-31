@@ -35,7 +35,10 @@ let species = $state('');
 let targets = $state.raw<TargetGenome[]>([]);
 let openId = $state<number | null>(null);
 let ready = $state(false);
-let error = $state<string | null>(null);
+/** The list for `species` could not be read, so nothing is known about its targets. */
+let failed = $state(false);
+/** Failures by what failed. Only a later success of the same thing clears one. */
+let errors = $state.raw<ReadonlyMap<string, string>>(new Map());
 let histories = $state.raw<ReadonlyMap<number, History>>(new Map());
 
 const open = $derived(targets.find((t) => t.id === openId) ?? null);
@@ -47,20 +50,32 @@ let loadSeq = 0;
 /** Counts changes to `targets`, so a list read before one is not shown over it. */
 let changes = 0;
 
-function enqueue<T>(write: () => Promise<T>, failure: string): Promise<T | undefined> {
+function setError(what: string, message: string | null): void {
+  const next = new Map(errors);
+  next.delete(what);
+  if (message) next.set(what, message);
+  errors = next;
+}
+
+function enqueue<T>(what: string, write: () => Promise<T>, failure: string): Promise<T | undefined> {
   const run = queue.then(async () => {
     try {
       const result = await write();
-      error = null;
+      setError(what, null);
       return result;
     } catch (err) {
       console.error(failure, err);
-      error = failure;
+      setError(what, failure);
       return undefined;
     }
   });
   queue = run;
   return run;
+}
+
+/** A change to a target that is no longer stored is a failure. */
+async function stored(change: Promise<boolean>): Promise<void> {
+  if (!(await change)) throw new Error('No such target genome');
 }
 
 function patch(id: number, change: Partial<TargetGenome>): void {
@@ -74,7 +89,11 @@ function setHistory(id: number, next: History): void {
 
 function show(id: number, draft: TargetDraft): void {
   patch(id, draft);
-  void enqueue(() => updateTargetGenes(id, draft.genes, draft.breed), 'Could not save the last change');
+  void enqueue(
+    `save ${id}`,
+    () => stored(updateTargetGenes(id, draft.genes, draft.breed)),
+    'Could not save the last change',
+  );
 }
 
 const draftOf = (t: TargetGenome): TargetDraft => ({ breed: t.breed, genes: t.genes });
@@ -90,8 +109,16 @@ export const targetEditor = {
   get ready() {
     return ready;
   },
+  /** The list could not be read. `load` tries again. */
+  get failed() {
+    return failed;
+  },
+  /** The latest failure that nothing has put right yet. */
   get error() {
-    return error;
+    return [...errors.values()].at(-1) ?? null;
+  },
+  dismissErrors(): void {
+    errors = new Map();
   },
   get canUndo() {
     return history.past.length > 0;
@@ -107,6 +134,8 @@ export const targetEditor = {
       species = next;
       targets = [];
       ready = false;
+      failed = false;
+      errors = new Map();
     }
     // The queue saves pending drafts first. A change made while the list was
     // being read is not in it, so read it again.
@@ -114,46 +143,66 @@ export const targetEditor = {
     let before: number;
     do {
       before = changes;
-      listed = await enqueue(() => listTargetGenomes(next), 'Could not read the saved targets');
+      listed = await enqueue('load', () => listTargetGenomes(next), 'Could not read the saved targets');
       if (mine !== loadSeq) return;
     } while (before !== changes);
     if (listed) {
       targets = listed;
       if (!listed.some((t) => t.id === openId)) openId = (listed.find((t) => t.active) ?? listed[0])?.id ?? null;
+      ready = true;
     }
-    ready = true;
+    failed = !listed;
+  },
+
+  /** Read everything again after the stored targets were replaced, as by a restore. Undo cannot reach past that. */
+  async reload(): Promise<void> {
+    histories = new Map();
+    errors = new Map();
+    if (species) await this.load(species);
   },
 
   select(id: number): void {
     openId = id;
   },
 
-  /** Create an empty target and open it. A species' first one becomes active. */
-  async create(): Promise<void> {
+  /**
+   * Create an empty target and open it. A species' first one becomes active.
+   * Returns its id, or undefined when it was not created or is not open.
+   */
+  async create(): Promise<number | undefined> {
+    // Without the list, which target is active is not known.
+    if (!ready) return undefined;
     const forSpecies = species;
     const taken = new Set(targets.map((t) => t.name));
     let n = targets.length + 1;
     while (taken.has(`Target ${n}`)) n++;
     const first = !targets.some((t) => t.active);
-    const id = await enqueue(async () => {
-      const created = await createTargetGenome({ species: forSpecies, name: `Target ${n}` });
-      if (first) await setActiveTargetGenome(created);
-      return created;
-    }, 'Could not create the target');
-    if (id === undefined || forSpecies !== species) return;
+    const id = await enqueue(
+      'create',
+      () => createTargetGenome({ species: forSpecies, name: `Target ${n}` }),
+      'Could not create the target',
+    );
+    if (id === undefined) return undefined;
+    // On its own, so that a failure here does not hide the target that now exists.
+    if (first) await enqueue('activate', () => stored(setActiveTargetGenome(id)), 'Could not make the target active');
+    if (forSpecies !== species) return undefined;
     openId = id;
     await this.load(forSpecies);
+    return open?.id === id ? id : undefined;
   },
 
   rename(id: number, name: string): void {
     const trimmed = name.trim();
     if (!trimmed) return;
     patch(id, { name: trimmed });
-    void enqueue(() => renameTargetGenome(id, trimmed), 'Could not rename the target');
+    void enqueue(`rename ${id}`, () => stored(renameTargetGenome(id, trimmed)), 'Could not rename the target');
   },
 
   async remove(id: number): Promise<void> {
-    await enqueue(() => deleteTargetGenome(id), 'Could not delete the target');
+    const done = await enqueue(`delete ${id}`, () => deleteTargetGenome(id), 'Could not delete the target');
+    if (done === undefined) return;
+    // What went wrong with it before no longer matters.
+    for (const what of ['save', 'rename']) setError(`${what} ${id}`, null);
     const next = new Map(histories);
     next.delete(id);
     histories = next;
@@ -163,7 +212,7 @@ export const targetEditor = {
   activate(id: number): void {
     changes++;
     targets = targets.map((t) => ({ ...t, active: t.id === id }));
-    void enqueue(() => setActiveTargetGenome(id), 'Could not make the target active');
+    void enqueue('activate', () => stored(setActiveTargetGenome(id)), 'Could not make the target active');
   },
 
   /** Change the open target, as one step that undo takes back. */
