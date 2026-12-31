@@ -31,6 +31,9 @@ const SETTING_DEFAULTS: Record<string, unknown> = {
   // structured name, as pet id -> the name at the time. Renaming the pet
   // brings the disagreement back, since the new name is a new claim.
   'names.keptStoredValues': {},
+  // How many pets the player's stable holds, all species together. Null until
+  // the player says it: there is no size to guess.
+  'stable.size': null,
   'display.fontScale': 100,
   'display.theme': 'system',
   'import.gameFolderPath': '',

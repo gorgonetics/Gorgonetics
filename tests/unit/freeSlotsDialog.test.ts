@@ -6,8 +6,11 @@ import { closeDatabase, getDb, initDatabase } from '#lib/services/database.js';
 import * as geneService from '#lib/services/geneService.js';
 import { runMigrations } from '#lib/services/migrationService.js';
 import * as petService from '#lib/services/petService.js';
+import { getDefaultSettings } from '#lib/services/settingsService.js';
 import { attributeMagnitudesFor } from '#lib/services/studyService.js';
 import { createTargetGenome, setActiveTargetGenome } from '#lib/services/targetGenomeService.js';
+import { pets as petStore } from '#lib/stores/pets.js';
+import { settings } from '#lib/stores/settings.js';
 import { Gender, GeneType, type Pet } from '#lib/types/index.js';
 
 /**
@@ -71,7 +74,11 @@ beforeEach(async () => {
   geneService.clearGeneEffectsCache();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  settings.set(getDefaultSettings());
+  petStore.set([]);
+});
 
 const noop = async () => {};
 const items = (c: HTMLElement) =>
@@ -497,6 +504,47 @@ describe('with an active target genome', () => {
     expect(listed[1]).toContain('breaks a pair');
     expect(read('free-slots-target-verdict')).toContain('1 of these 2 costs nothing');
     expect(read('free-slots-target-verdict')).toContain('Releasing all of them loses 1 target gene');
+  });
+
+  it('starts at the releases that the pairs to breed now need, once the stable size is set', async () => {
+    const pets = await stableWithDonor();
+    await aim(true);
+    petStore.set(pets);
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length + 6 });
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    const at = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+    const count = at('free-slots-count') as HTMLInputElement;
+    await waitFor(() => expect(at('free-slots-need')?.textContent).toContain('no release is needed'));
+    expect(count.value).toBe('0');
+    expect(at('free-slots-enough')).toBeTruthy();
+    expect((at('free-slots-confirm') as HTMLButtonElement).disabled).toBe(true);
+    // A full stable: one release for each pair.
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length });
+    await waitFor(() => expect(Number(count.value)).toBeGreaterThan(0));
+    await waitFor(() => expect(items(container)).toHaveLength(Number(count.value)));
+    expect(at('free-slots-need')?.textContent).toContain(`${count.value} pet`);
+    // The number stays the player's.
+    await fireEvent.input(count, { target: { value: '2' } });
+    await waitFor(() => expect(items(container)).toHaveLength(2));
+    expect(count.value).toBe('2');
+  });
+
+  it('starts at six as before without a stable size, and without a target', async () => {
+    const pets = await stableWithDonor();
+    petStore.set(pets);
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length + 6 });
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    const value = () => (container.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement).value;
+    await waitFor(() => expect(items(container).length).toBeGreaterThan(0));
+    expect(value()).toBe('6');
+    cleanup();
+    settings.set(getDefaultSettings());
+    await aim(true);
+    const { container: second } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    await waitFor(() =>
+      expect(second.querySelector('[data-testid="stable-space"]')?.textContent).toContain('Set your'),
+    );
+    expect((second.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement).value).toBe('6');
   });
 
   it('names the same pets in the same order as Next steps, for any number of spaces', async () => {

@@ -21,8 +21,9 @@
  * With an active target genome (#674), what a release costs that target comes
  * first, then how useful the animal is to it as a donor, then Quality. That is
  * the order of Next steps, from the same `suggestReleases`; the walk here only
- * prices it. The main line, and benched animals, are never suggested. The number stays the player's: when
- * more spaces are asked for than the plan can spare, the next cheapest animals
+ * prices it. The main line, and benched animals, are never suggested.
+ * With a stable size, the number starts at what the pairs to breed now need. It
+ * stays the player's: when more spaces are asked for than the plan can spare, the next cheapest animals
  * follow, each with what the target loses.
  *
  * And three things the score cannot see, which the dialog adds around it
@@ -36,6 +37,7 @@
  */
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import { protectedBestOf, type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
 import {
   loadTargetPlan,
@@ -47,6 +49,7 @@ import {
 import { mutations } from '#lib/stores/appearance.js';
 import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings } from '#lib/stores/settings.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import { costWords, ROLE_NAME } from '#lib/utils/breedingGuide.js';
@@ -54,6 +57,7 @@ import { focusTrap } from '#lib/utils/focusTrap.js';
 import { MIN_POPULATION, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { hiddenGeneCount, petsWithHiddenGenes } from '#lib/utils/hiddenGenes.js';
 import { BREEDS_BY_SPECIES } from '#lib/utils/species.js';
+import { releasesNeeded } from '#lib/utils/stableSpace.js';
 import { pluralise } from '#lib/utils/string.js';
 
 interface Props {
@@ -71,7 +75,10 @@ const { species, pets, onRelease, onClose }: Props = $props();
 /** The game's concurrent-breeding cap, and so the usual number of slots wanted. */
 const DEFAULT_SLOTS = 6;
 
-let slots = $state(DEFAULT_SLOTS);
+/** The number the player typed; null until they do, as a cleared field is a number too. */
+let typed = $state.raw<{ value: number | null } | null>(null);
+/** Pets that must go before the active target's pairs have their spaces; null without a target or a stable size. */
+let needed = $state<number | null>(null);
 /**
  * The most that can be released: the walk stops strictly above the floor.
  * `min`/`max` on the input are advisory only — `bind:value` will happily
@@ -80,7 +87,12 @@ let slots = $state(DEFAULT_SLOTS);
  * is releasable".
  */
 const maxSlots = $derived(Math.max(1, pets.length - MIN_POPULATION));
-const target = $derived(Math.min(maxSlots, Math.max(1, Math.floor(Number(slots) || 1))));
+const wantedSlots = (need: number | null) =>
+  Math.min(
+    maxSlots,
+    Math.max(need === null ? 1 : 0, Math.floor(Number(typed ? typed.value : (need ?? DEFAULT_SLOTS)) || 0)),
+  );
+const target = $derived(wantedSlots(needed));
 /** What the species' active target says about the stable; null without one. */
 let aim = $state.raw<(TargetPlan & { name: string }) | null>(null);
 /** Keep the best animal by + Genes and by stats out of the list. */
@@ -118,7 +130,7 @@ let releaseFailed = $state(false);
  * happens to read.
  */
 const requestKey = $derived(
-  `${species}|${target}|${ownProtect}|${mode}|${focusBreed}|${breedLockWeight ?? 'auto'}|${pets.map((p) => p.id).join(',')}`,
+  `${species}|${typed ? wantedSlots(0) : 'auto'}|${$stableSpace?.size}|${$stableSpace?.used}|${ownProtect}|${mode}|${focusBreed}|${breedLockWeight ?? 'auto'}|${pets.map((p) => p.id).join(',')}`,
 );
 
 // The walk re-scores after every removal, so a different target is a
@@ -132,7 +144,8 @@ $effect(() => {
   // loading message. It was computed for different settings, and the footer
   // button reads its list — so keeping it lets a click release the old set.
   plan = null;
-  const request = { species, pets, slots: target, protectBest: ownProtect ?? true, mode, focusBreed, breedLockWeight };
+  const space = $stableSpace;
+  const request = { species, pets, protectBest: ownProtect ?? true, mode, focusBreed, breedLockWeight };
   const options = guideOptions(species, pets);
   const settingsNow = get(settings);
   const keepBest = ownProtect ?? false;
@@ -140,12 +153,15 @@ $effect(() => {
     .settled()
     .then(() => loadTargetPlan(species, pets, options))
     .then(async (found) => {
+      const need = found && space ? releasesNeeded(space, found.pairs) : null;
+      const slots = wantedSlots(need);
       // Without the target's plan nothing is suggested: the list could name an animal it needs.
       const result = found
-        ? await targetSet(found, { ...request, protectBest: keepBest }, settingsNow)
-        : { plan: await safeCullSet(request), costs: new Map() };
+        ? await targetSet(found, { ...request, slots, protectBest: keepBest }, settingsNow)
+        : { plan: await safeCullSet({ ...request, slots }), costs: new Map() };
       if (!live) return;
       aim = found;
+      needed = need;
       targetCosts = result.costs;
       plan = result.plan;
     })
@@ -324,13 +340,23 @@ async function release() {
         <input
           id="free-slots-count"
           type="number"
-          min="1"
+          min={needed === null ? 1 : 0}
           max={maxSlots}
-          bind:value={slots}
+          bind:value={() => (typed ? typed.value : (needed ?? DEFAULT_SLOTS)), (value) => { typed = { value }; }}
           data-testid="free-slots-count"
         />
         <span class="slots-note">from {pets.length} stabled</span>
       </div>
+      {#if aim}
+        <div class="space-row">
+          <StableSpaceLine />
+          {#if needed !== null}
+            <p class="msg subtle" data-testid="free-slots-need">
+              {aim.pairs === 0 ? 'There is no pair to breed now' : `The ${pluralise(aim.pairs, 'pair')} to breed now ${aim.pairs === 1 ? 'needs' : 'need'} ${pluralise(aim.pairs, 'space')}`}, so {needed === 0 ? 'no release is needed' : `${pluralise(needed, 'pet')} must go first`}.
+            </p>
+          {/if}
+        </div>
+      {/if}
       <div class="options-row">
         {#if !aim}
         <label class="mode">
@@ -391,6 +417,8 @@ async function release() {
         </p>
       {:else if loading}
         <p class="msg" data-testid="free-slots-loading">Working out what you can afford to lose…</p>
+      {:else if target === 0}
+        <p class="msg" data-testid="free-slots-enough">Nobody to release. To make more spaces, change the number.</p>
       {:else if releases.length === 0}
         <!-- With a target set the walk always prices something if it can, so
              an empty list means every animal is excluded or the sex floor
@@ -414,7 +442,7 @@ async function release() {
             breeding capability, ordered by what each clears against what it costs.
           {:else}
             Releasing these {releases.length} costs <strong>{fmt(plan?.totalCost ?? 0)}</strong> slot-units of
-            breeding capability, the cheapest order found.
+            breeding capability{aim ? '' : ', the cheapest order found'}.
           {/if}
           {#if (plan?.totalCleared ?? 0) > 0}
             They take <strong>{fmt(plan?.totalCleared ?? 0)}</strong> slot-units of negative-allele capability
@@ -608,6 +636,7 @@ async function release() {
   .slots-row { display: flex; align-items: center; gap: var(--space-sm); margin-bottom: var(--space-sm); }
   .slots-row label { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
   .slots-row input { width: 5ch; font: inherit; padding: var(--space-3xs) var(--space-xs); border: 1px solid var(--border-primary); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary); }
+  .space-row { margin-bottom: var(--space-sm); }
   .slots-note { font-size: 12px; color: var(--text-muted); }
   .options-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); margin-bottom: var(--space-md); font-size: 12px; color: var(--text-secondary); }
   .options-row label { display: flex; align-items: center; gap: var(--space-xs); }

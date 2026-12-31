@@ -171,6 +171,23 @@ describe('room', () => {
     );
   });
 
+  it('says if there is a space, and names a release only when there is none', () => {
+    const a = advise('222222000001', [...LINE, donor(3, '000000000000')]);
+    const at = (size: number, used: number) =>
+      roomText(a, { ...words, space: { size, used, free: Math.max(0, size - used), over: Math.max(0, used - size) } });
+    expect(at(5, 3)).toBe('It needs one empty space, and you have 2.');
+    expect(at(3, 3)).toBe(
+      'It needs one empty space, and you have none, so a pet must go first. Release Pet 3: that costs the target nothing.',
+    );
+    expect(at(2, 3)).toContain('so 2 pets must go first. Start with Pet 3:');
+    // Space does not decide whether it is worth a capture.
+    expect(a.worth).toBe(true);
+    const same = advise('222222221000', [...LINE, donor(3, '000000001000')], {}, 'f');
+    expect(roomText(same, { ...words, space: { size: 9, used: 3, free: 6, over: 0 } })).toContain(
+      'the plan does not need Pet 3 any more, so you can release it',
+    );
+  });
+
   it('names the pet whose place it takes', () => {
     // Pet 3 has the same gene and far more to recover.
     const a = advise('222222221000', [...LINE, donor(3, '000000001000')], {}, 'f');

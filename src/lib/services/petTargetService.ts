@@ -103,6 +103,8 @@ export interface TargetRole {
 export interface TargetPlan {
   /** The role of each stabled pet of the target's species that can take part. */
   roles: Map<number, TargetRole>;
+  /** Pairs to breed now. Each needs one empty space for its foal. */
+  pairs: number;
   /** Whom to release for a number of spaces, as Next steps lists them. */
   suggest: (
     spaces: number,
@@ -147,6 +149,7 @@ export function targetPlan(input: {
   const kept = guide.members.filter((m) => !free.has(m.pet.id));
   const inPlan = new Map(guide.costly.map(({ member: m }) => [m.pet.id, named(releaseCost(m, kept, guide.crosses))]));
   return {
+    pairs: guide.crosses.length,
     roles: new Map(
       guide.members.map(({ pet: { id }, role }) => [
         id,

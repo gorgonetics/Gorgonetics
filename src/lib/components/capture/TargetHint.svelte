@@ -4,7 +4,9 @@
  * main line, where it goes in the stable, what it brings, and its genome with
  * the genes that decide marked. The verdict itself is in the Capture tab.
  */
+
 import TargetGrid, { type TargetCell } from '#lib/components/breeding/TargetGrid.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import type { TargetReading } from '#lib/services/captureService.js';
 import { Gender } from '#lib/types/index.js';
 import {
@@ -134,6 +136,7 @@ const copiesText = (gene: string, target: 'D' | 'R') => {
     <p class="ct-note" role="alert">Could not load the effect sizes, so every effect counts as 1 point here.</p>
   {/if}
   <p data-testid="capture-cost"><strong>Cost</strong>: {costText(advice, words)}</p>
+  <StableSpaceLine />
   {#each rooms as r (r.sex)}
     <p data-testid="capture-room">
       <strong>Room{r.sex ? ` as a ${r.sex === Gender.MALE ? 'male' : 'female'}` : ''}</strong>: {r.text}

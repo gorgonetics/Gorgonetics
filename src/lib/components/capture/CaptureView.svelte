@@ -25,6 +25,7 @@ import { captureView } from '#lib/stores/capture.svelte.js';
 import { myPetsView, requestOpenPet } from '#lib/stores/mypets.svelte.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, GeneType } from '#lib/types/index.js';
 import {
@@ -239,6 +240,7 @@ const words = $derived.by((): AdviceWords => {
     nameOf: (petId) => names.get(petId) ?? '',
     id,
     gene: (i) => `${id(i)} (${targetEffectText(i)})`,
+    space: $stableSpace,
   };
 });
 function targetEffectText(i: number): string {

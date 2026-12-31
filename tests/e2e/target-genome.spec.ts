@@ -257,6 +257,20 @@ test.describe('Next steps', () => {
     await expect(page.getByTestId('guide-place')).toBeVisible();
     await expect(page.getByTestId('guide-spaces')).toHaveValue('1');
 
+    // The size is set and edited where the free spaces show, and pets of all species count.
+    const guide = page.getByTestId('breeding-guide');
+    const size = guide.getByTestId('stable-size');
+    await expect(guide.getByTestId('stable-space')).toContainText('Set your stable size');
+    await size.fill('29');
+    await size.press('Tab');
+    await expect(page.getByTestId('guide-room')).toContainText('so no release is needed');
+    const used = Number((await guide.getByTestId('stable-space').innerText()).match(/\((\d+) stabled/)?.[1]);
+    expect(used).toBeGreaterThan(2);
+    await size.fill(String(used));
+    await size.press('Tab');
+    await expect(guide.getByTestId('stable-space')).toContainText('0 of');
+    await expect(page.getByTestId('guide-room')).toContainText('Release 1 pet first');
+
     await page.getByTestId('guide-check-pick').selectOption('Roach');
     await expect(page.getByTestId('guide-check-result')).toContainText('Keep');
 

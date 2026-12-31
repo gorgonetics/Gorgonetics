@@ -152,6 +152,9 @@ test.describe('Capture tab', () => {
       await expect(page.getByTestId('capture-verdict')).toHaveClass(/capture/);
       await expect(page.getByTestId('capture-cost')).toContainText('This drop is expected');
       await expect(page.getByTestId('capture-room')).toContainText('It needs one empty space in your stable');
+      await page.getByTestId('stable-size').fill('50');
+      await page.getByTestId('stable-size').press('Tab');
+      await expect(page.getByTestId('capture-room')).toContainText(/It needs one empty space, and you have \d+\./);
 
       // The grid marks as many new genes as the verdict counts, and nobody has one of them.
       const marked = page.locator('[data-testid="capture-grid"] [data-hint="new"]');

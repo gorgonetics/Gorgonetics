@@ -7,6 +7,7 @@
  */
 import PairProgress from '#lib/components/breeding/PairProgress.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import StatusPane from '#lib/components/shared/StatusPane.svelte';
 import { getAllAttributes } from '#lib/services/configService.js';
 import type { ParsedGeneRecord } from '#lib/services/geneService.js';
@@ -14,6 +15,7 @@ import { localPetsRevision } from '#lib/services/petService.js';
 import { qualityOf } from '#lib/services/petTargetService.js';
 import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings } from '#lib/stores/settings.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import {
@@ -39,6 +41,7 @@ import {
 import { effectText, percent, rounded, targetEffect } from '#lib/utils/foalOutlook.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
+import { releasesNeeded } from '#lib/utils/stableSpace.js';
 import { capitalize, pluralise } from '#lib/utils/string.js';
 import type { Targets } from '#lib/utils/targetGenome.js';
 
@@ -124,9 +127,14 @@ const overview = $derived(
 );
 
 const releaseIds = $derived(new Set(guide.releases.map((r) => r.member.pet.id)));
-/** Empty spaces the player wants to make. Each pair to breed now needs one for its foal. */
+const space = $derived($stableSpace);
+/** With a stable size: the pets that must go before the pairs to breed now have a space for each foal. */
+const needed = $derived(space ? releasesNeeded(space, guide.crosses.length) : 0);
+/** With a stable size: spaces the player wants besides those. */
+let extraSpaces = $state(0);
+/** Without one: empty spaces the player wants to make. Each pair to breed now needs one for its foal. */
 let ownSpaces = $state<number | null>(null);
-const spaces = $derived(Math.max(0, Math.floor(ownSpaces ?? guide.crosses.length)));
+const spaces = $derived(Math.max(0, Math.floor(space ? needed + extraSpaces : (ownSpaces ?? guide.crosses.length))));
 /** Only for ties, so the list does not wait for it. */
 const quality = keyedResource(
   () =>
@@ -139,6 +147,8 @@ const makeRoom = $derived(suggestReleases(list, guide, spaces, { quality: qualit
 const suggested = $derived(makeRoom.suggested);
 /** Everyone that can make room, the cheapest for the target first. */
 const ranking = $derived([...suggested, ...makeRoom.after]);
+/** Pairs that get a space when not enough pets can go. */
+const pairsWithSpace = $derived(space ? Math.max(0, space.size - space.used + Math.min(needed, suggested.length)) : 0);
 const suggestedLost = $derived(suggested.flatMap((r) => r.lost));
 const places = $derived(planPlaces(guide));
 const PLACE_TEXT = { used: 'Yes', go: 'No, can go', better: 'Better than your line' };
@@ -523,10 +533,16 @@ const verdict = $derived.by((): [string, string] | null => {
           </select>
         </label>
       </div>
+      <StableSpaceLine />
       <p data-testid="guide-room">
         {#if guide.crosses.length > 0}
           {guide.crosses.length === 1 ? 'This pair needs' : `These ${guide.crosses.length} pairs need`}
           <strong>{pluralise(guide.crosses.length, 'empty space')}</strong> in your stable, one for each {foalWord}. Both parents stay.
+        {/if}
+        {#if needed > 0}
+          <strong>Release {pluralise(needed, 'pet')} first</strong>: the list is below.
+        {:else if space && guide.crosses.length > 0}
+          You have {guide.crosses.length === 1 ? 'it' : 'them'}, so no release is needed.
         {/if}
         The plan counts on <strong>{guide.uses.length}</strong> of your {pluralise(pets.length, 'stabled pet')}, and {guide.releases.length} can go at no cost to the target.
       </p>
@@ -599,10 +615,17 @@ const verdict = $derived.by((): [string, string] | null => {
             <ul>{#each advice.unneeded as r (r.member.pet.id)}<li>{name(r.member)}. {whyRelease(r)}</li>{/each}</ul>
           {:else if advice.keep}
             <p>
-              It makes no pet unnecessary, so it takes one more space. {advice.makeRoom
-                ? `The cheapest one to release for it is ${name(advice.makeRoom.member)}. ${whyRelease(advice.makeRoom)}`
-                : 'Nobody can be released for it.'}
+              {#if space && space.over === 0}
+                It makes no pet unnecessary, so it keeps a space of its own.
+              {:else}
+                It makes no pet unnecessary, so it takes one more space{space ? ', and your stable has more pets than its size' : ''}. {advice.makeRoom
+                  ? `The cheapest one to release for it is ${name(advice.makeRoom.member)}. ${whyRelease(advice.makeRoom)}`
+                  : 'Nobody can be released for it.'}
+              {/if}
             </p>
+          {/if}
+          {#if space && space.over === 0 && advice.keep}
+            <p data-testid="guide-check-space">With it in your stable, {space.free === 0 ? 'no space is' : space.free === 1 ? '1 space is' : `${space.free} spaces are`} free.</p>
           {/if}
           {#if compared && advice.other && advice.recovered.length > 0}<p>Kept genes fixed here and not in {name(advice.other)}: {ids(advice.recovered)}.</p>{/if}
           {#if compared && advice.other && advice.behind.length > 0}<p>Kept genes fixed in {name(advice.other)} and not here: {ids(advice.behind)}.</p>{/if}
@@ -613,6 +636,20 @@ const verdict = $derived.by((): [string, string] | null => {
     <section class="bg-card" data-testid="guide-release">
       <div class="bg-head">
         <h3>Make room: whom to release</h3>
+        {#if space}
+        <label>
+          Extra spaces to make
+          <input
+            class="bg-select bg-spaces"
+            type="number"
+            min="0"
+            max={ranking.length}
+            data-testid="guide-extra"
+            value={extraSpaces}
+            onchange={(e) => { extraSpaces = Math.max(0, Math.floor(Number(e.currentTarget.value) || 0)); }}
+          />
+        </label>
+        {:else}
         <label>
           Empty spaces to make
           <input
@@ -625,9 +662,10 @@ const verdict = $derived.by((): [string, string] | null => {
             onchange={(e) => { ownSpaces = e.currentTarget.value === '' ? null : Number(e.currentTarget.value); }}
           />
         </label>
+        {/if}
       </div>
       <p class="bg-note">
-        {ownSpaces === null ? `One for each pair to breed now. If you have empty spaces already, ask for fewer. ` : ''}The order is by what {targetName}
+        {!space && ownSpaces === null ? `One for each pair to breed now. If you have empty spaces already, ask for fewer. ` : ''}The order is by what {targetName}
         loses, the least first. A pet can matter to you for other reasons, so check before you release it. Your main line,
         benched pets and starred pets are never listed.
       </p>
@@ -635,14 +673,14 @@ const verdict = $derived.by((): [string, string] | null => {
         <p>Nobody can be released: all are in your main line, starred, benched, or hide a gene that decides.</p>
       {:else}
         <p data-testid="guide-release-sum">
-          {#if suggested.length < spaces}Only {pluralise(suggested.length, 'pet')} can go{makeRoom.short.length > 0 ? ', so that enough males and females stay for the pairs' : ', because the smallest stable to judge has 3'}. {/if}{#if suggested.length > 0}{suggestedLost.length > 0
+          {#if spaces === 0}No release is needed now. {/if}{#if space && needed > 0}{pluralise(needed, 'pet')} must go before you breed{extraSpaces > 0 ? `, and ${extraSpaces} more for your extra spaces` : ''}. {/if}          {#if suggested.length < spaces}Only {pluralise(suggested.length, 'pet')} can go{makeRoom.short.length > 0 ? ', so that enough males and females stay for the pairs' : ', because the smallest stable to judge has 3'}. {/if}{#if space && suggested.length < needed && guide.crosses.length > 0}That leaves a space for {pairsWithSpace} of the {pluralise(guide.crosses.length, 'pair')}. {/if}{#if suggested.length > 0}{suggestedLost.length > 0
               ? `Releasing these ${suggested.length} loses ${pluralise(suggestedLost.length, 'target gene')}: ${ids(suggestedLost)}.`
               : `Releasing ${suggested.length === 1 ? 'this one' : `these ${suggested.length}`} loses no target gene.`}{/if}
         </p>
-        {@render releaseTable(opened.release ? ranking : suggested)}
+        {#if opened.release || suggested.length > 0}{@render releaseTable(opened.release ? ranking : suggested)}{/if}
         {#if ranking.length > suggested.length}
           <button type="button" class="bg-link" onclick={() => { opened.release = !opened.release; }}>
-            {opened.release ? `Show only ${suggested.length}` : `Show all ${ranking.length} in order`}
+            {opened.release ? (suggested.length > 0 ? `Show only ${suggested.length}` : 'Hide the list') : `Show all ${ranking.length} in order`}
           </button>
         {/if}
       {/if}

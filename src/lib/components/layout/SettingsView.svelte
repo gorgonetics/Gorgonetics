@@ -6,6 +6,7 @@ declare const __APP_VERSION__: string;
 import type { Update } from '@tauri-apps/plugin-updater';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import DetailOverlay from '#lib/components/shared/DetailOverlay.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import { detectPlatform, getDefaultGameFolder } from '#lib/services/gameImport.js';
 import { USE_PUBLISHED_IMPACTS_KEY } from '#lib/services/publishedImpactsService.js';
 import { publishedImpactsToggled } from '#lib/services/studyService.js';
@@ -154,6 +155,18 @@ async function installUpdate() {
               <span class="toggle-thumb"></span>
             </button>
           </label>
+        </div>
+
+        <div class="settings-section">
+          <h4>Stable</h4>
+
+          <div class="setting-row" style="cursor: default;">
+            <div class="setting-info">
+              <span class="setting-name">Stable size</span>
+              <span class="setting-desc">How many pets your stable holds, all species together. Next steps, Capture and "Free up slots" use it to say when you must release a pet first.</span>
+              <StableSpaceLine />
+            </div>
+          </div>
         </div>
 
         <div class="settings-section">

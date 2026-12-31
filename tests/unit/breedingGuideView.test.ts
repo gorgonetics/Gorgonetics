@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { breedingView } from '#lib/stores/breeding.svelte.js';
+import { pets } from '#lib/stores/pets.js';
+import { settings } from '#lib/stores/settings.js';
 import { GeneType, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
@@ -54,7 +56,7 @@ const gene = {
 // Only the first gene has a measured size.
 const SIZES: AttributeMagnitudes = { points: new Map([['01A1:recessive', 8]]), coverage: new Map() };
 
-async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R])), props = {}) {
+async function show(stabled = PETS, targets = new Map(IDS.map((id) => [id, R])), props = {}) {
   const view = render(BreedingGuide, {
     species: 'beewasp',
     targetName: 'Perfect',
@@ -63,10 +65,10 @@ async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R])), pr
     targets,
     magnitudes: SIZES,
     sizesLoading: false,
-    pets,
+    pets: stabled,
     ...props,
   } as never);
-  if (pets.length > 0 && targets.size > 0) await waitFor(() => screen.getByTestId('guide-standing'));
+  if (stabled.length > 0 && targets.size > 0) await waitFor(() => screen.getByTestId('guide-standing'));
   return view;
 }
 
@@ -81,6 +83,8 @@ describe('BreedingGuide', () => {
     breedingView.guideFirst = {};
     breedingView.parallelPairs = 6;
     breedingView.benchedIds = new Set();
+    pets.set([]);
+    settings.set({});
   });
   afterEach(cleanup);
 
@@ -167,6 +171,41 @@ describe('BreedingGuide', () => {
     await show(PETS.map((p) => (p.id === 2 ? { ...p, starred: true } : p)));
     expect(text('guide-room')).toContain('0 can go at no cost to the target');
     expect(text('guide-release')).not.toContain('Birch');
+  });
+
+  it('counts the releases that the pairs need from the stable size', async () => {
+    const all = [...PETS, pet(6, 'Fir', 'Male'), { ...pet(7, 'Gum', 'Female'), starred: true }];
+    pets.set(all);
+    settings.set({ 'stable.size': 20 });
+    await show(all);
+    const pairs = crosses().length;
+    const rows = () => screen.getByTestId('guide-release').querySelectorAll('tbody tr');
+    expect(pairs).toBeGreaterThan(0);
+    expect(text('guide-room')).toContain('so no release is needed');
+    expect(text('guide-release-sum')).toBe('No release is needed now.');
+    expect(rows()).toHaveLength(0);
+    expect(screen.queryByTestId('guide-spaces')).toBeNull();
+    // The player may still ask for more.
+    await fireEvent.change(screen.getByTestId('guide-extra'), { target: { value: '1' } });
+    expect(rows()).toHaveLength(1);
+    await fireEvent.change(screen.getByTestId('guide-extra'), { target: { value: '0' } });
+    // Full: one release for each foal.
+    settings.set({ 'stable.size': 7 });
+    await waitFor(() => expect(rows()).toHaveLength(pairs));
+    expect(text('guide-room')).toContain(`Release ${pairs} pet`);
+    // Over-full: those that do not fit must go too, and only three can.
+    settings.set({ 'stable.size': 4 });
+    await waitFor(() => expect(text('guide-release-sum')).toContain(`${pairs + 3} pets must go before you breed`));
+    expect(text('guide-release-sum')).toContain('That leaves a space for 0 of the');
+    expect(text('guide-breed-now')).toContain('3 too many');
+  });
+
+  it('says how many spaces remain with a foal that stays', async () => {
+    pets.set(PETS);
+    settings.set({ 'stable.size': 6 });
+    await show();
+    await fireEvent.change(screen.getByTestId('guide-check-pick'), { target: { value: '4' } });
+    expect(text('guide-check-space')).toBe('With it in your stable, 1 space is free.');
   });
 
   it('asks for a space for each pair, and says what more spaces would cost', async () => {

@@ -24,6 +24,7 @@ import {
   type Line,
   type Release,
 } from '#lib/utils/breedingGuide.js';
+import type { StableSpace } from '#lib/utils/stableSpace.js';
 import { pluralise } from '#lib/utils/string.js';
 
 /** A donor is clearly cheaper from this many genes fewer to recover, */
@@ -189,6 +190,8 @@ export interface AdviceWords {
   gene: (index: number) => string;
   /** A gene id. */
   id: (index: number) => string;
+  /** The room in the stable; null when its size is not known. */
+  space?: StableSpace | null;
 }
 
 /** Genes named in a sentence before "and N more". */
@@ -282,11 +285,22 @@ export function costText(a: TargetAdvice, words: AdviceWords): string {
 export function roomText(a: TargetAdvice, words: AdviceWords): string {
   const { nameOf, id } = words;
   const { counts, release, replaces } = a.room;
-  const space = 'It needs one empty space in your stable.';
+  const stable = words.space ?? null;
+  const free = stable !== null && stable.free > 0;
+  const space = !stable
+    ? 'It needs one empty space in your stable.'
+    : free
+      ? `It needs one empty space, and you have ${stable.free}.`
+      : `It needs one empty space, and you have none, so ${stable.over > 0 ? `${stable.over + 1} pets` : 'a pet'} must go first.`;
   if (!counts) return `${space} The plan would not count on it, so that space is better kept for a ${words.foal}.`;
+  // With a free space, a release is only worth naming when this animal makes it possible.
+  if (free && !(release && replaces)) return space;
   if (!release) return `${space} No pet can be released for it: all are in your main line, starred or benched.`;
   const name = nameOf(release.member.pet.id);
-  const make = `${space} If you have none, release ${name}:`;
+  if (free) return `${space} With this animal, the plan does not need ${name} any more, so you can release it.`;
+  const make = stable
+    ? `${space} ${stable.over > 0 ? 'Start with' : 'Release'} ${name}:`
+    : `${space} If you have none, release ${name}:`;
   if (replaces) return `${make} with this animal, the plan does not need it any more.`;
   const costs = [
     release.lost.length > 0 ? `loses ${listed(release.lost, id)}, which no other pet has` : '',
