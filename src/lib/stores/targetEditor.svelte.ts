@@ -34,6 +34,7 @@ const NO_HISTORY: History = { past: [], future: [] };
 let species = $state('');
 let targets = $state.raw<TargetGenome[]>([]);
 let openId = $state<number | null>(null);
+let restores = $state(0);
 let ready = $state(false);
 /** The list for `species` could not be read, so nothing is known about its targets. */
 let failed = $state(false);
@@ -113,6 +114,10 @@ export const targetEditor = {
   get failed() {
     return failed;
   },
+  /** Counts `reload`s, for a view that keeps what it read of the stored targets. */
+  get restores() {
+    return restores;
+  },
   /** The latest failure that nothing has put right yet. */
   get error() {
     return [...errors.values()].at(-1) ?? null;
@@ -163,6 +168,7 @@ export const targetEditor = {
   async reload(): Promise<void> {
     histories = new Map();
     errors = new Map();
+    restores++;
     if (species) await this.load(species);
   },
 
@@ -171,20 +177,23 @@ export const targetEditor = {
   },
 
   /**
-   * Create an empty target and open it. A species' first one becomes active.
-   * Returns its id, or undefined when it was not created or is not open.
+   * Create a target and open it: empty, or `from` a named draft. A species'
+   * first one becomes active; no other target changes. Returns its id, or undefined when it was not created or is not open.
    */
-  async create(): Promise<number | undefined> {
+  async create(from?: TargetDraft & { name: string }): Promise<number | undefined> {
     // Without the list, which target is active is not known.
     if (!ready) return undefined;
     const forSpecies = species;
     const taken = new Set(targets.map((t) => t.name));
-    let n = targets.length + 1;
-    while (taken.has(`Target ${n}`)) n++;
+    const base = from?.name.trim() ?? '';
+    let n = base ? 1 : targets.length + 1;
+    const nameOf = () => (base ? (n === 1 ? base : `${base} (${n})`) : `Target ${n}`);
+    while (taken.has(nameOf())) n++;
+    const name = nameOf();
     const first = !targets.some((t) => t.active);
     const id = await enqueue(
       'create',
-      () => createTargetGenome({ species: forSpecies, name: `Target ${n}` }),
+      () => createTargetGenome({ species: forSpecies, name, breed: from?.breed, genes: from?.genes }),
       'Could not create the target',
     );
     if (id === undefined) return undefined;

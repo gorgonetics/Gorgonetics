@@ -7,12 +7,15 @@
  */
 import PairProgress from '#lib/components/breeding/PairProgress.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import StatusPane from '#lib/components/shared/StatusPane.svelte';
 import { getAllAttributes } from '#lib/services/configService.js';
 import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { localPetsRevision } from '#lib/services/petService.js';
+import { qualityOf } from '#lib/services/petTargetService.js';
 import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
-import { settings, settingsActions } from '#lib/stores/settings.js';
+import { settings } from '#lib/stores/settings.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import {
@@ -20,20 +23,25 @@ import {
   buildGuide,
   type Cross,
   canTakePart,
+  costWords,
   fixedCount,
   foalAdvice,
   type GuideGene,
   MAX_PARALLEL_PAIRS,
   type Member,
   type Phase,
+  planPlaces,
   type Release,
-  type Role,
+  ROLE_NAME,
+  ROLES,
   recoveryCost,
+  suggestReleases,
   weighStable,
 } from '#lib/utils/breedingGuide.js';
 import { effectText, percent, rounded, targetEffect } from '#lib/utils/foalOutlook.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
 import { loadAllPetLoci, type PetLoci } from '#lib/utils/petLoci.js';
+import { releasesNeeded } from '#lib/utils/stableSpace.js';
 import { capitalize, pluralise } from '#lib/utils/string.js';
 import type { Targets } from '#lib/utils/targetGenome.js';
 
@@ -89,21 +97,7 @@ const noGender = $derived(pets.filter((p) => p.gender !== Gender.MALE && p.gende
 // A gene the table no longer has cannot be weighed or shown.
 const wanted = $derived(new Map([...targets].filter(([gene]) => genes[gene])));
 
-/** Stable slots for this target. The size of the stable is not known, so there is no limit until the player sets one. */
-const slotsBySpecies = $derived(($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>);
-const ownSlots = $derived(slotsBySpecies[species]);
-const room = $derived(ownSlots ?? Infinity);
-function setRoom(input: HTMLInputElement): void {
-  const value = Math.floor(Number(input.value));
-  // An empty field takes the limit away.
-  void settingsActions.update('target.stableSlots', {
-    ...slotsBySpecies,
-    [species]: value >= 2 ? value : undefined,
-  });
-  input.value = value >= 2 ? String(value) : '';
-}
-
-const options = $derived(guideOptions(species, pets, ownSlots));
+const options = $derived(guideOptions(species, pets));
 const weighed = $derived(
   weighStable({
     targets: wanted,
@@ -124,15 +118,6 @@ const busyInPlan = $derived(guide.uses.some((u) => breedingView.benchedIds.has(u
 const full = $derived(guide.members.filter((m) => m.role === 'line' || m.role === 'spare'));
 const inOthers = $derived(guide.news.length);
 
-const ROLES: [Role, string][] = [
-  ['line', 'Main line'],
-  ['spare', 'Spare for the line'],
-  ['ready', 'Ready to fix'],
-  ['carrier', 'Carrier, recovering'],
-  ['donor', 'Donor'],
-  ['none', 'Nothing new'],
-];
-const ROLE_NAME = Object.fromEntries(ROLES) as Record<Role, string>;
 const overview = $derived(
   [...guide.members].sort(
     (a, b) =>
@@ -141,18 +126,36 @@ const overview = $derived(
   ),
 );
 
-const usedIds = $derived(new Set(guide.uses.map((u) => u.member.pet.id)));
 const releaseIds = $derived(new Set(guide.releases.map((r) => r.member.pet.id)));
-const planOf = (m: Member) =>
-  usedIds.has(m.pet.id)
-    ? 'Yes'
-    : costly.some((r) => r.member === m)
-      ? 'No room'
-      : releaseIds.has(m.pet.id)
-        ? 'No, can go'
-        : guide.upgrades.some((u) => u.member === m)
-          ? 'Better than your line'
-          : benchedOrStarred(m.pet.id);
+const space = $derived($stableSpace);
+/** With a stable size: the pets that must go before the pairs to breed now have a space for each foal. */
+const needed = $derived(space ? releasesNeeded(space, guide.crosses.length) : 0);
+/** With a stable size: spaces the player wants besides those. */
+let extraSpaces = $state(0);
+/** Without one: empty spaces the player wants to make. Each pair to breed now needs one for its foal. */
+let ownSpaces = $state<number | null>(null);
+const spaces = $derived(Math.max(0, Math.floor(space ? needed + extraSpaces : (ownSpaces ?? guide.crosses.length))));
+/** Only for ties, so the list does not wait for it. */
+const quality = keyedResource(
+  () =>
+    pets.length > 0
+      ? `${species}|${localPetsRevision()}|${$settings['quality.focusBreed']}|${$settings['quality.breedLockWeight']}|${pets.map((p) => p.id).join(',')}`
+      : null,
+  () => qualityOf(species, pets, $settings),
+);
+const makeRoom = $derived(suggestReleases(list, guide, spaces, { quality: quality.value ?? undefined }));
+const suggested = $derived(makeRoom.suggested);
+/** Everyone that can make room, the cheapest for the target first. */
+const ranking = $derived([...suggested, ...makeRoom.after]);
+/** Pairs that get a space when not enough pets can go. */
+const pairsWithSpace = $derived(space ? Math.max(0, space.size - space.used + Math.min(needed, suggested.length)) : 0);
+const suggestedLost = $derived(suggested.flatMap((r) => r.lost));
+const places = $derived(planPlaces(guide));
+const PLACE_TEXT = { used: 'Yes', go: 'No, can go', better: 'Better than your line' };
+function planOf(m: Member): string {
+  const place = places.get(m.pet.id) ?? 'out';
+  return place === 'out' ? benchedOrStarred(m.pet.id) : PLACE_TEXT[place];
+}
 function benchedOrStarred(petId: number): string {
   if (breedingView.benchedIds.has(petId)) return 'No, benched';
   return petById.get(petId)?.starred ? 'No, starred' : 'Not known: hidden genes';
@@ -259,7 +262,7 @@ function explain(c: Cross): { why: string; keep: string } {
         (line.open.length > 0
           ? ` The line has ${line.open.length} more target genes that are not fixed in both. An average ${foalWord} has ${rounded(averageFixed(a, b))} genes fixed, against ${fixedCount(a)} in ${name(c.sire)} and ${fixedCount(b)} in ${name(c.dam)}.`
           : ''),
-      keep: c.room.slot
+      keep: c.room.adds
         ? `${spareSexes.length === 1 ? `a ${spareSexes[0]} ${foalWord}, because you have a spare ${spareSexes[0] === 'male' ? 'female' : 'male'} already. The more fixed genes, the better` : `the ${foalWord} with the most fixed genes`}.`
         : `${aFoal} that has more target genes fixed than the parent of its gender${onlyParent(c)}.`,
     };
@@ -298,36 +301,49 @@ function explain(c: Cross): { why: string; keep: string } {
   };
 }
 
-/** Pets that go at no cost to the target, and those that only the number of slots pushes out. */
-const harmless = $derived(guide.releases.filter((r) => r.lost.length === 0));
-const costly = $derived(guide.releases.filter((r) => r.lost.length > 0));
-const foalSlots = $derived(guide.crosses.filter((c) => c.room.slot).length);
-
-/** Why a pet can go, in one or two sentences. */
+/** What the release of a pet costs the target, or why it costs nothing. */
 function whyRelease(r: Release): string {
   const names = `${r.by.slice(0, 3).map(name).join(', ')}${r.by.length > 3 ? ` and ${r.by.length - 3} more` : ''}`;
   switch (r.reason) {
     case 'superseded':
       return `${names} is the same gender and has every target copy it has.`;
-    case 'covered':
-      return `Its new genes (${ids(r.member.news.slice(0, 5))}${r.member.news.length > 5 ? ` and ${r.member.news.length - 5} more` : ''}) are also in ${names}.`;
+    case 'covered': {
+      const { news } = r.member;
+      const cost = recoveryCost(r.member);
+      const nearer = news.filter((i) => !r.by.some((o) => o.pet.copies[i] && recoveryCost(o) <= cost)).length;
+      return (
+        `Its new genes (${ids(news.slice(0, 5))}${news.length > 5 ? ` and ${news.length - 5} more` : ''}) are also in ${names}.` +
+        (nearer > 0 ? ` For ${nearer} of them it is the better donor, with less to recover.` : '')
+      );
+    }
     case 'spare':
       return 'It has every kept gene and nothing new, and no pair needs a stand-in now.';
     case 'nothing':
       return 'It has no gene that your line lacks.';
     default:
-      return `It does not fit in your ${pluralise(room, 'slot')}. No pet that stays has ${ids(r.lost)}.`;
+      return whyCostly(r, names);
   }
 }
 
-/** Where a kept foal of a pair goes, so that the stable does not grow. */
+/** A pet that the plan counts on: what goes with it. */
+function whyCostly(r: Release, others: string): string {
+  const pair = r.pair ? guide.crosses.indexOf(r.pair) + 1 : 0;
+  const parts = [
+    r.lost.length > 0 ? `You lose ${genesText(r.lost.length)} that no other pet has: ${ids(r.lost)}.` : '',
+    r.restarts.length > 0 ? `${ids(r.restarts)} must be brought in again, from ${others}.` : '',
+    pair > 0 ? `Pair ${pair} to breed now needs it.` : '',
+  ].filter(Boolean);
+  if (parts.length > 0) return parts.join(' ');
+  if (r.member.role === 'spare') return 'No target gene goes with it, but you lose a spare for your line.';
+  return others
+    ? `No target gene goes with it: ${others} can give the same genes.`
+    : 'No target gene goes with it, but the plan has a use for it.';
+}
+
+/** Whose place a kept foal of a pair takes, so that its space comes free again. */
 function placeOf(c: Cross): string {
   const w = c.worker;
-  const go = c.room.release;
-  const slot = go
-    ? `release ${name(go.member)} for it${go.lost.length > 0 ? `, the least useful pet in the plan, though ${ids(go.lost)} go${go.lost.length === 1 ? 'es' : ''} with it` : ''}`
-    : 'it takes one of your free slots';
-  const noSlot = `There is no free slot, so keep only ${aFoal} that can take the place of a pet you have.`;
+  const stays = 'so it needs its space for good';
   if (c.phase === 'fix') {
     if (c.room.stillFor.length === 0) {
       return `A male takes the place of ${name(c.sire)}, a female the place of ${name(c.dam)}.`;
@@ -336,24 +352,23 @@ function placeOf(c: Cross): string {
       .map((m) => {
         const needed = c.room.stillFor.filter((i) => m.pet.copies[i]);
         if (needed.length === 0) return `A ${gender(m)} takes the place of ${name(m)}.`;
-        const it = needed.length > 1 ? 'them' : 'it';
-        return `The plan still needs ${name(m)} for ${ids(needed)}, so a ${gender(m)} takes its place only if it has ${it} too. If not, ${c.room.slot ? slot : 'there is no free slot for it'}.`;
+        return `The plan still needs ${name(m)} for ${ids(needed)}, so a ${gender(m)} takes its place only if it has ${needed.length > 1 ? 'them' : 'it'} too.`;
       })
       .join(' ');
   }
-  if (c.phase === 'line' && !c.room.slot) return `It takes the place of the parent of its gender, so it needs no slot.`;
-  if (!w || c.phase === 'spread') return c.room.slot ? `Keep one: ${slot}.` : noSlot;
+  if (c.phase === 'line' && !c.room.adds) return 'It takes the place of the parent of its gender.';
+  if (!w || c.phase === 'spread') return `It takes nobody's place, ${stays}.`;
   if (c.room.stillFor.length > 0) {
     const several = c.room.stillFor.length > 1;
-    return `The plan still needs ${name(w)} for ${ids(c.room.stillFor)}, unless the ${foalWord} has ${several ? 'them' : 'it'} too. ${c.room.slot ? `So ${slot}.` : noSlot}`;
+    return `The plan still needs ${name(w)} for ${ids(c.room.stillFor)}, unless the ${foalWord} has ${several ? 'them' : 'it'} too, ${stays}.`;
   }
   const same = `A ${gender(w)} takes the place of ${name(w)}`;
   if (c.phase === 'bring') {
     if (line.sire && line.dam) return `It takes the place of ${name(w)}, which you can then release.`;
     // A line of one animal has no other partner.
-    return `${same}. For a ${w.pet.male ? 'female' : 'male'}, ${c.room.slot ? slot : 'there is no free slot'}, and ${name(w)} stays: your line needs a ${gender(w)} to breed with.`;
+    return `${same}. A ${w.pet.male ? 'female' : 'male'} does not: your line needs a ${gender(w)} to breed with.`;
   }
-  return c.room.slot ? `${same}. For a ${w.pet.male ? 'female' : 'male'}, ${slot}.` : `${same}.`;
+  return c.room.adds ? `${same}. A ${w.pet.male ? 'female' : 'male'} takes nobody's place.` : `${same}.`;
 }
 
 /** The verdict on a foal, and the reason. */
@@ -416,11 +431,16 @@ const verdict = $derived.by((): [string, string] | null => {
 {/snippet}
 
 {#snippet releaseTable(rows: readonly Release[])}
-  <table class="bg-table">
-    <thead><tr><th>Name</th><th>Why</th></tr></thead>
+  <table class="bg-table bg-releases">
+    <thead><tr><th class="num">Order</th><th>Name</th><th>Cost</th><th>Why</th></tr></thead>
     <tbody>
-      {#each rows as r (r.member.pet.id)}
-        <tr data-reason={r.reason}><td>{name(r.member)}</td><td title={r.by.map(name).join(', ')}>{whyRelease(r)}</td></tr>
+      {#each rows as r, i (r.member.pet.id)}
+        <tr data-reason={r.reason}>
+          <td class="num">{i + 1}</td>
+          <td>{name(r.member)}</td>
+          <td>{costWords(r).join(', ') || 'none'}</td>
+          <td title={r.by.map(name).join(', ')}>{whyRelease(r)}</td>
+        </tr>
       {/each}
     </tbody>
   </table>
@@ -512,40 +532,31 @@ const verdict = $derived.by((): [string, string] | null => {
             {#each { length: MAX_PARALLEL_PAIRS } as _, i (i)}<option value={i + 1}>{i + 1}</option>{/each}
           </select>
         </label>
-        <label>
-          Stable slots for this target
-          <input
-            class="bg-select bg-slots"
-            type="number"
-            min="2"
-            data-testid="guide-slots"
-            placeholder="no limit"
-            value={ownSlots ?? ''}
-            onchange={(e) => setRoom(e.currentTarget)}
-          />
-        </label>
-        <span data-testid="guide-room">
-          The plan uses <strong>{guide.uses.length}</strong> of your {pluralise(pets.length, 'stabled pet')}{foalSlots > 0 ? ` and ${pluralise(foalSlots, 'slot')} for ${foals}` : ''}{guide.uses.length > room ? `, more than your ${pluralise(room, 'slot')}` : ''}.
-          {harmless.length} can be released.
-        </span>
       </div>
-      {#if ownSlots === undefined}
-        <p class="bg-note">The app does not know the size of your stable. Set the slots you want to give this target, and the plan stays inside them.</p>
-      {/if}
-      {#if guide.crosses.length === 0 && guide.held.length > 0}
-        <p>Every slot is in use, so no new gene is started.</p>
-      {:else if guide.crosses.length === 0 && busyInPlan}
+      <StableSpaceLine />
+      <p data-testid="guide-room">
+        {#if guide.crosses.length > 0}
+          {guide.crosses.length === 1 ? 'This pair needs' : `These ${guide.crosses.length} pairs need`}
+          <strong>{pluralise(guide.crosses.length, 'empty space')}</strong> in your stable, one for each {foalWord}. Both parents stay.
+        {/if}
+        {#if needed > 0}
+          <strong>Release {pluralise(needed, 'pet')} first</strong>: the list is below.
+        {:else if space && guide.crosses.length > 0}
+          You have {guide.crosses.length === 1 ? 'it' : 'them'}, so no release is needed.
+        {/if}
+        The plan counts on <strong>{guide.uses.length}</strong> of your {pluralise(pets.length, 'stabled pet')}, and {guide.releases.length} can go at no cost to the target.
+      </p>
+      {#if guide.crosses.length === 0 && busyInPlan}
         <p>The pets the plan needs are benched. Return them in Pairs when they are free again.</p>
       {:else if guide.crosses.length === 0 && line.sire && line.dam}
-        <p>Nothing to breed: your line has every target gene that your stable can give, or no slot is free for a spare.</p>
+        <p>Nothing to breed: your line has every target gene that your stable can give.</p>
       {:else if guide.crosses.length === 0}
         <p>There is no pair to breed: it takes one male and one female. You have {pluralise(stable.filter((p) => p.male).length, 'usable male')} and {pluralise(stable.filter((p) => !p.male).length, 'usable female')}.</p>
       {:else}
         <p class="bg-note">
           A new gene goes through three phases: bring it in, recover the genes you keep, then fix it. Genes under way
           come first, then new ones with the most points for the fewest genes to recover. Each pet is in one pair only.
-          A new gene starts only when the {foalWord} you keep has a slot. When it is born, add it to your stable and
-          this list moves on.
+          When the {foalWord} is born, add it to your stable and this list moves on.
         </p>
         <ol class="bg-pairs">
           {#each guide.crosses as c, i (`${c.sire.pet.id}-${c.dam.pet.id}`)}
@@ -555,7 +566,7 @@ const verdict = $derived.by((): [string, string] | null => {
               <h4>{i + 1}. {name(c.sire)} × {name(c.dam)}</h4>
               <p>{text.why}</p>
               <p><strong>Keep</strong> {text.keep}</p>
-              <p data-testid="guide-place"><strong>Room</strong>: {placeOf(c)}</p>
+              <p data-testid="guide-place"><strong>When you keep it</strong>: {placeOf(c)}</p>
               <button type="button" class="bg-link" onclick={() => openPair(c)}>See every gene of this pair</button>
             </li>
           {/each}
@@ -574,21 +585,6 @@ const verdict = $derived.by((): [string, string] | null => {
             </p>
           </div>
         {/if}
-      {/if}
-      {#if guide.held.length > 0}
-        <div class="bg-card" data-testid="guide-held">
-          <h4>Held back: no free slot</h4>
-          <ul>
-            {#each guide.held as h (h.gene)}
-              <li>
-                <strong>{id(h.gene)}</strong> ({effect(list[h.gene])}) from {name(h.donor)}: {aFoal} with it needs a slot of its own.
-                {h.frees
-                  ? `Releasing ${name(h.frees.member)} would free one${h.frees.lost.length > 0 ? `, but no other pet in the plan has ${ids(h.frees.lost)}` : ''}.`
-                  : 'No pet in the plan can go, so finish what is under way first.'}
-              </li>
-            {/each}
-          </ul>
-        </div>
       {/if}
       {#if benched > 0 || noGender > 0}
         <p class="bg-note">
@@ -619,10 +615,17 @@ const verdict = $derived.by((): [string, string] | null => {
             <ul>{#each advice.unneeded as r (r.member.pet.id)}<li>{name(r.member)}. {whyRelease(r)}</li>{/each}</ul>
           {:else if advice.keep}
             <p>
-              It makes no pet unnecessary. {advice.makeRoom
-                ? `To make room, release ${name(advice.makeRoom.member)}. ${whyRelease(advice.makeRoom)}`
-                : `The plan now uses ${pluralise(guide.uses.length, 'stabled pet')}${ownSlots === undefined ? '' : ` and has ${pluralise(room, 'slot')}`}.`}
+              {#if space && space.over === 0}
+                It makes no pet unnecessary, so it keeps a space of its own.
+              {:else}
+                It makes no pet unnecessary, so it takes one more space{space ? ', and your stable has more pets than its size' : ''}. {advice.makeRoom
+                  ? `The cheapest one to release for it is ${name(advice.makeRoom.member)}. ${whyRelease(advice.makeRoom)}`
+                  : 'Nobody can be released for it.'}
+              {/if}
             </p>
+          {/if}
+          {#if space && space.over === 0 && advice.keep}
+            <p data-testid="guide-check-space">With it in your stable, {space.free === 0 ? 'no space is' : space.free === 1 ? '1 space is' : `${space.free} spaces are`} free.</p>
           {/if}
           {#if compared && advice.other && advice.recovered.length > 0}<p>Kept genes fixed here and not in {name(advice.other)}: {ids(advice.recovered)}.</p>{/if}
           {#if compared && advice.other && advice.behind.length > 0}<p>Kept genes fixed in {name(advice.other)} and not here: {ids(advice.behind)}.</p>{/if}
@@ -631,21 +634,55 @@ const verdict = $derived.by((): [string, string] | null => {
     </section>
 
     <section class="bg-card" data-testid="guide-release">
-      <h3>Can be released: {pluralise(harmless.length, 'pet')}</h3>
+      <div class="bg-head">
+        <h3>Make room: whom to release</h3>
+        {#if space}
+        <label>
+          Extra spaces to make
+          <input
+            class="bg-select bg-spaces"
+            type="number"
+            min="0"
+            max={ranking.length}
+            data-testid="guide-extra"
+            value={extraSpaces}
+            onchange={(e) => { extraSpaces = Math.max(0, Math.floor(Number(e.currentTarget.value) || 0)); }}
+          />
+        </label>
+        {:else}
+        <label>
+          Empty spaces to make
+          <input
+            class="bg-select bg-spaces"
+            type="number"
+            min="0"
+            max={ranking.length}
+            data-testid="guide-spaces"
+            value={spaces}
+            onchange={(e) => { ownSpaces = e.currentTarget.value === '' ? null : Number(e.currentTarget.value); }}
+          />
+        </label>
+        {/if}
+      </div>
       <p class="bg-note">
-        This is for {targetName} only. A pet can matter to you for other reasons, so check before you release it. Your main
-        line, benched pets and starred pets are never listed.
+        {!space && ownSpaces === null ? `One for each pair to breed now. If you have empty spaces already, ask for fewer. ` : ''}The order is by what {targetName}
+        loses, the least first. A pet can matter to you for other reasons, so check before you release it. Your main line,
+        benched pets and starred pets are never listed.
       </p>
-      {#if harmless.length > 0}
-        <p>You can release all of these. The pets that stay {costly.length > 0 ? 'have every new gene the plan keeps' : 'still have every new gene'}.</p>
-        {@render releaseTable(harmless)}
+      {#if ranking.length === 0}
+        <p>Nobody can be released: all are in your main line, starred, benched, or hide a gene that decides.</p>
       {:else}
-        <p>The plan uses every pet it can judge.</p>
-      {/if}
-      {#if costly.length > 0}
-        <h4>No room for these in {pluralise(room, 'slot')}: {costly.length}</h4>
-        <p>Each has a new gene that no pet in the plan has. Give this target more slots if you want to keep one.</p>
-        {@render releaseTable(costly)}
+        <p data-testid="guide-release-sum">
+          {#if spaces === 0}No release is needed now. {/if}{#if space && needed > 0}{pluralise(needed, 'pet')} must go before you breed{extraSpaces > 0 ? `, and ${extraSpaces} more for your extra spaces` : ''}. {/if}          {#if suggested.length < spaces}Only {pluralise(suggested.length, 'pet')} can go{makeRoom.short.length > 0 ? ', so that enough males and females stay for the pairs' : ', because the smallest stable to judge has 3'}. {/if}{#if space && suggested.length < needed && guide.crosses.length > 0}That leaves a space for {pairsWithSpace} of the {pluralise(guide.crosses.length, 'pair')}. {/if}{#if suggested.length > 0}{suggestedLost.length > 0
+              ? `Releasing these ${suggested.length} loses ${pluralise(suggestedLost.length, 'target gene')}: ${ids(suggestedLost)}.`
+              : `Releasing ${suggested.length === 1 ? 'this one' : `these ${suggested.length}`} loses no target gene.`}{/if}
+        </p>
+        {#if opened.release || suggested.length > 0}{@render releaseTable(opened.release ? ranking : suggested)}{/if}
+        {#if ranking.length > suggested.length}
+          <button type="button" class="bg-link" onclick={() => { opened.release = !opened.release; }}>
+            {opened.release ? (suggested.length > 0 ? `Show only ${suggested.length}` : 'Hide the list') : `Show all ${ranking.length} in order`}
+          </button>
+        {/if}
       {/if}
     </section>
 
@@ -757,7 +794,7 @@ const verdict = $derived.by((): [string, string] | null => {
     background: var(--bg-primary);
     color: var(--text-primary);
   }
-  .bg-slots { width: 76px; }
+  .bg-spaces { width: 76px; }
   .bg-bar { display: flex; width: 100%; height: 10px; border-radius: var(--radius-sm); overflow: hidden; background: var(--bg-tertiary); }
   .bg-numbers { display: grid; grid-template-columns: repeat(2, auto); gap: var(--space-3xs) var(--space-xl); }
   .bg-dot { display: inline-block; width: 9px; height: 9px; margin-right: var(--space-2xs); border-radius: 50%; background: var(--bg-tertiary); border: 1px solid var(--border-secondary); }
@@ -779,4 +816,6 @@ const verdict = $derived.by((): [string, string] | null => {
   .bg-table td:first-child,
   .bg-table .bg-link { white-space: nowrap; }
   .bg-link { padding: 0; border: none; background: none; font: inherit; color: var(--accent-text); cursor: pointer; }
+  .bg-releases th,
+  .bg-releases td:not(:last-child) { white-space: nowrap; }
 </style>

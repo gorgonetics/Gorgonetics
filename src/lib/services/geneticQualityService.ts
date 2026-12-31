@@ -263,6 +263,11 @@ export interface SafeCullOptions {
    */
   pinned?: Iterable<number>;
   /**
+   * Price these animals in this order, instead of choosing them. The one after
+   * the first `slots` is the next one. No other rule keeps an animal out.
+   */
+  order?: readonly number[];
+  /**
    * Pairs the player intends to breed once the slots are free. The walk
    * never releases an animal if that would leave fewer than this many of
    * its sex. Defaults to `slots`, capped at what the animals left could
@@ -373,10 +378,44 @@ function buildTiebreaks(
   const secondary = new Map<number, readonly number[]>();
   for (const pet of pets) {
     primary.set(pet.id, [rareBenefitAlleles(loci.get(pet.id) ?? empty, genes, frequencies)]);
-    const row = pet as unknown as Record<string, unknown>;
-    secondary.set(pet.id, [attributes.reduce((sum, key) => sum + (Number(row[key]) || 0), 0)]);
+    secondary.set(pet.id, [attributeTotal(pet, attributes)]);
   }
   return { primary, secondary };
+}
+
+const attributeTotal = (pet: Pet, attributes: readonly string[]) =>
+  attributes.reduce((sum, key) => sum + (Number((pet as unknown as Record<string, unknown>)[key]) || 0), 0);
+
+/** The stable's best animal by expressed positives and its best by attribute total. */
+function bestAnimals(canonical: string, pets: readonly Pet[], loci: ReadonlyMap<number, PetLoci>): Pet[] {
+  const attributes = getAllAttributeNames(canonical);
+  const scorable = pets.filter((p) => loci.has(p.id));
+  // Strictly the best: when every animal ties there is no "best" to keep.
+  // Co-maximal animals resolve by id, matching `safeCullOrder`'s final
+  // tie-break — otherwise which animal is protected, and so which the walk
+  // may release, would follow whatever order the roster happened to load in.
+  const top = (value: (p: Pet) => number): Pet | null => {
+    let best: Pet | null = null;
+    let tied = true;
+    for (const p of scorable) {
+      if (best === null) best = p;
+      else if (value(p) > value(best) || (value(p) === value(best) && p.id < best.id)) {
+        if (value(p) !== value(best)) tied = false;
+        best = p;
+      } else if (value(p) !== value(best)) tied = false;
+    }
+    return tied ? null : best;
+  };
+  const byPositives = top((p) => p.positive_genes ?? 0);
+  const byAttributes = top((p) => attributeTotal(p, attributes));
+  return [...new Set([byPositives, byAttributes])].filter((p) => p !== null);
+}
+
+/** What `safeCullSet` keeps with `protectBest`. */
+export async function protectedBestOf(species: string, pets: readonly Pet[]): Promise<Pet[]> {
+  if (pets.length === 0) return [];
+  const { canonical, loci } = await loadInputs(species, pets);
+  return bestAnimals(canonical, pets, loci);
 }
 
 /**
@@ -415,6 +454,7 @@ export async function safeCullSet(opts: SafeCullOptions): Promise<SafeCullSet> {
   // nothing else; a mount earns its slot for reasons it cannot see, so the
   // exemption is declared by the player rather than inferred from stats.
   const pinned = new Set<number>(opts.pinned ?? []);
+  const place = opts.order && new Map(opts.order.map((id, i) => [id, i]));
   for (const p of opts.pets) if (p.starred) pinned.add(p.id);
 
   // A pet with no genome rows would score zero and lead the list as "free".
@@ -435,35 +475,18 @@ export async function safeCullSet(opts: SafeCullOptions): Promise<SafeCullSet> {
 
   const { primary, secondary } = buildTiebreaks(canonical, opts.pets, loci, genes);
   const protectedBest = new Set<number>();
-  if (opts.protectBest ?? true) {
-    const scorable = opts.pets.filter((p) => loci.has(p.id));
-    // Strictly the best: when every animal ties there is no "best" to keep.
-    // Co-maximal animals resolve by id, matching `safeCullOrder`'s final
-    // tie-break — otherwise which animal is protected, and so which the walk
-    // may release, would follow whatever order the roster happened to load in.
-    const top = (value: (p: Pet) => number): Pet | null => {
-      let best: Pet | null = null;
-      let tied = true;
-      for (const p of scorable) {
-        if (best === null) best = p;
-        else if (value(p) > value(best) || (value(p) === value(best) && p.id < best.id)) {
-          if (value(p) !== value(best)) tied = false;
-          best = p;
-        } else if (value(p) !== value(best)) tied = false;
-      }
-      return tied ? null : best;
-    };
-    const byPositives = top((p) => p.positive_genes ?? 0);
-    const byAttributes = top((p) => secondary.get(p.id)?.[0] ?? 0);
-    for (const p of [byPositives, byAttributes]) if (p && !pinned.has(p.id)) protectedBest.add(p.id);
+  if (!place && (opts.protectBest ?? true)) {
+    for (const p of bestAnimals(canonical, opts.pets, loci)) if (!pinned.has(p.id)) protectedBest.add(p.id);
   }
 
   const sex = sexOf(opts.pets);
   const slots = opts.slots ?? 0;
-  const floor = Math.max(0, opts.pairs ?? Math.min(slots, Math.floor((population.length - slots) / 2)));
+  const floor = place ? 0 : Math.max(0, opts.pairs ?? Math.min(slots, Math.floor((population.length - slots) / 2)));
   const excluded = new Set<number>([...pinned, ...protectedBest]);
+  if (place) for (const id of population) if (!place.has(id)) excluded.add(id);
   const order: SafeCullResult = safeCullOrder(loci, genes, population, {
     pinned: excluded,
+    costFirst: place && ((id) => [place.get(id) ?? place.size]),
     primaryTiebreak: primary,
     secondaryTiebreak: secondary,
     groupFloor: floor > 0 ? { group: sex, min: floor } : undefined,

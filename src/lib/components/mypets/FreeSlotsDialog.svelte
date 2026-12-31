@@ -18,6 +18,14 @@
  *    ranks low but never prices as free. The control below sets a focus, not
  *    a filter, and the copy has to keep saying so.
  *
+ * With an active target genome (#674), what a release costs that target comes
+ * first, then how useful the animal is to it as a donor, then Quality. That is
+ * the order of Next steps, from the same `suggestReleases`; the walk here only
+ * prices it. The main line, and benched animals, are never suggested.
+ * With a stable size, the number starts at what the pairs to breed now need. It
+ * stays the player's: when more spaces are asked for than the plan can spare, the next cheapest animals
+ * follow, each with what the target loses.
+ *
  * And three things the score cannot see, which the dialog adds around it
  * (design doc §4c): enough of each sex for the pairs the slots are for, the
  * stable's best animal by phenotype, and — as a mode the player picks — the
@@ -29,14 +37,29 @@
  */
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
-import { type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
+import StableOverWarning from '#lib/components/shared/StableOverWarning.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
+import { protectedBestOf, type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
+import {
+  loadTargetPlan,
+  qualityOf,
+  type TargetCost,
+  type TargetPlan,
+  type TargetRole,
+} from '#lib/services/petTargetService.js';
 import { mutations } from '#lib/stores/appearance.js';
+import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings } from '#lib/stores/settings.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
+import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, type Pet } from '#lib/types/index.js';
+import { costWords, ROLE_NAME } from '#lib/utils/breedingGuide.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
 import { MIN_POPULATION, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { hiddenGeneCount, petsWithHiddenGenes } from '#lib/utils/hiddenGenes.js';
 import { BREEDS_BY_SPECIES } from '#lib/utils/species.js';
+import { releasesNeeded } from '#lib/utils/stableSpace.js';
+import { pluralise } from '#lib/utils/string.js';
 
 interface Props {
   /** Canonical species key — capability is only comparable within one. */
@@ -53,7 +76,10 @@ const { species, pets, onRelease, onClose }: Props = $props();
 /** The game's concurrent-breeding cap, and so the usual number of slots wanted. */
 const DEFAULT_SLOTS = 6;
 
-let slots = $state(DEFAULT_SLOTS);
+/** The number the player typed; null until they do, as a cleared field is a number too. */
+let typed = $state.raw<{ value: number | null } | null>(null);
+/** Pets that must go before the active target's pairs have their spaces; null without a target or a stable size. */
+let needed = $state<number | null>(null);
 /**
  * The most that can be released: the walk stops strictly above the floor.
  * `min`/`max` on the input are advisory only — `bind:value` will happily
@@ -62,9 +88,18 @@ let slots = $state(DEFAULT_SLOTS);
  * is releasable".
  */
 const maxSlots = $derived(Math.max(1, pets.length - MIN_POPULATION));
-const target = $derived(Math.min(maxSlots, Math.max(1, Math.floor(Number(slots) || 1))));
+const wantedSlots = (need: number | null) =>
+  Math.min(
+    maxSlots,
+    Math.max(need === null ? 1 : 0, Math.floor(Number(typed ? typed.value : (need ?? DEFAULT_SLOTS)) || 0)),
+  );
+const target = $derived(wantedSlots(needed));
+/** What the species' active target says about the stable; null without one. */
+let aim = $state.raw<(TargetPlan & { name: string }) | null>(null);
 /** Keep the best animal by + Genes and by stats out of the list. */
-let protectBest = $state(true);
+let ownProtect = $state<boolean | null>(null);
+/** With a target this is off until the player asks, so that the list is the one of Next steps. */
+const protectBest = $derived(ownProtect ?? aim === null);
 /** What the release optimises: potential kept, or negatives shed. */
 let mode = $state<'potential' | 'clean'>('potential');
 /**
@@ -82,6 +117,8 @@ const breedLockWeight = $derived(parseBreedLockWeight($settings['quality.breedLo
  */
 const breeds = $derived(species === 'horse' ? BREEDS_BY_SPECIES[species] : undefined);
 let plan = $state<SafeCullSet | null>(null);
+/** What each listed release costs the target, given those before it, and what one more would. */
+let targetCosts = $state.raw(new Map<number, TargetCost>());
 let loading = $state(true);
 let failed = $state(false);
 let releasing = $state(false);
@@ -94,7 +131,7 @@ let releaseFailed = $state(false);
  * happens to read.
  */
 const requestKey = $derived(
-  `${species}|${target}|${protectBest}|${mode}|${focusBreed}|${breedLockWeight ?? 'auto'}|${pets.map((p) => p.id).join(',')}`,
+  `${species}|${typed ? wantedSlots(0) : 'auto'}|${$stableSpace?.size}|${$stableSpace?.used}|${ownProtect}|${mode}|${focusBreed}|${breedLockWeight ?? 'auto'}|${pets.map((p) => p.id).join(',')}`,
 );
 
 // The walk re-scores after every removal, so a different target is a
@@ -108,9 +145,26 @@ $effect(() => {
   // loading message. It was computed for different settings, and the footer
   // button reads its list — so keeping it lets a click release the old set.
   plan = null;
-  safeCullSet({ species, pets, slots: target, protectBest, mode, focusBreed, breedLockWeight })
-    .then((r) => {
-      if (live) plan = r;
+  const space = $stableSpace;
+  const request = { species, pets, protectBest: ownProtect ?? true, mode, focusBreed, breedLockWeight };
+  const options = guideOptions(species, pets);
+  const settingsNow = get(settings);
+  const keepBest = ownProtect ?? false;
+  targetEditor
+    .settled()
+    .then(() => loadTargetPlan(species, pets, options))
+    .then(async (found) => {
+      const need = found && space ? releasesNeeded(space, found.pairs) : null;
+      const slots = wantedSlots(need);
+      // Without the target's plan nothing is suggested: the list could name an animal it needs.
+      const result = found
+        ? await targetSet(found, { ...request, slots, protectBest: keepBest }, settingsNow)
+        : { plan: await safeCullSet({ ...request, slots }), costs: new Map() };
+      if (!live) return;
+      aim = found;
+      needed = need;
+      targetCosts = result.costs;
+      plan = result.plan;
     })
     .catch(() => {
       if (live) failed = true;
@@ -123,7 +177,64 @@ $effect(() => {
   };
 });
 
+/** The list of Next steps for the target, priced by the scores. */
+async function targetSet(
+  found: TargetPlan,
+  request: Parameters<typeof safeCullSet>[0],
+  settingsNow: Record<string, unknown>,
+): Promise<{ plan: SafeCullSet; costs: Map<number, TargetCost> }> {
+  const [quality, best] = await Promise.all([
+    qualityOf(species, request.pets, settingsNow),
+    request.protectBest ? protectedBestOf(species, request.pets) : [],
+  ]);
+  const list = found.suggest(request.slots ?? 0, { quality, except: new Set(best.map((p) => p.id)) });
+  const rows = list.next ? [...list.releases, list.next] : list.releases;
+  const result = await safeCullSet({ ...request, slots: list.releases.length, order: rows.map((r) => r.id) });
+  const never = request.pets.filter(
+    (p) => p.starred || (!found.roles.get(p.id)?.cost && !result.unscored.some((u) => u.id === p.id)),
+  );
+  return {
+    plan: {
+      ...result,
+      next: list.next && result.next,
+      pinned: never,
+      protectedBest: best.filter((p) => !never.includes(p)),
+      atFloor: list.short,
+    },
+    costs: new Map(rows.map(({ id, cost }) => [id, cost])),
+  };
+}
+
 const releases = $derived(plan?.releases ?? []);
+const starred = $derived((plan?.pinned ?? []).filter((p) => p.starred));
+/** The animals kept for the target. One that is only starred has its own line. */
+const keptForTarget = $derived(
+  (plan?.pinned ?? []).flatMap((pet) => {
+    const role = aim?.roles.get(pet.id);
+    if (!role) return aim && !pet.starred ? [{ pet, label: 'No gender' }] : [];
+    if (role.cost || (role.place === 'out' && pet.starred)) return [];
+    return [{ pet, label: keptLabel(pet, role) }];
+  }),
+);
+const costOf = (pet: Pet) => targetCosts.get(pet.id) ?? { lost: [], restarts: [], pair: false };
+const targetLost = $derived(releases.flatMap((r) => costOf(r.pet).lost));
+const targetFree = $derived(releases.filter((r) => costWords(costOf(r.pet)).length === 0).length);
+function targetTitle(cost: TargetCost): string {
+  return [
+    cost.lost.length > 0 ? `No animal that stays has these genes of ${aim?.name}: ${cost.lost.join(', ')}.` : '',
+    cost.restarts.length > 0
+      ? `No other carrier stays, so these start again from a donor: ${cost.restarts.join(', ')}.`
+      : '',
+    cost.pair ? 'It is in a pair that Next steps says to breed now.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+function keptLabel(pet: Pet, role: TargetRole): string {
+  if (role.place === 'better') return 'Better than your line';
+  if (role.place === 'used') return ROLE_NAME[role.role];
+  return breedingView.benchedIds.has(pet.id) ? 'Benched' : 'Hidden genes';
+}
 
 /**
  * Hidden genes score as carrying nothing, which cuts both ways here: an animal
@@ -230,14 +341,27 @@ async function release() {
         <input
           id="free-slots-count"
           type="number"
-          min="1"
+          min={needed === null ? 1 : 0}
           max={maxSlots}
-          bind:value={slots}
+          bind:value={() => (typed ? typed.value : (needed ?? DEFAULT_SLOTS)), (value) => { typed = { value }; }}
           data-testid="free-slots-count"
         />
         <span class="slots-note">from {pets.length} stabled</span>
       </div>
+      {#if aim}
+        <div class="space-row">
+          <StableSpaceLine onShow={onClose} />
+          {#if needed !== null}
+            <p class="msg subtle" data-testid="free-slots-need">
+              {aim.pairs === 0 ? 'There is no pair to breed now' : `The ${pluralise(aim.pairs, 'pair')} to breed now ${aim.pairs === 1 ? 'needs' : 'need'} ${pluralise(aim.pairs, 'space')}`}, so {needed === 0 ? 'no release is needed' : `${pluralise(needed, 'pet')} must go first`}.
+            </p>
+          {/if}
+        </div>
+      {:else}
+        <StableOverWarning onShow={onClose} />
+      {/if}
       <div class="options-row">
+        {#if !aim}
         <label class="mode">
           <span>Release by</span>
           <select bind:value={mode} data-testid="free-slots-mode" title="Least potential lost: release whatever costs the least breeding capability. Negatives net of cost: rank each animal by what it clears minus what it costs, so a liability-heavy animal can go ahead of a free one.">
@@ -245,8 +369,9 @@ async function release() {
             <option value="clean">negatives cleared, net of cost</option>
           </select>
         </label>
+        {/if}
         <label class="protect">
-          <input type="checkbox" bind:checked={protectBest} data-testid="free-slots-protect" />
+          <input type="checkbox" checked={protectBest} onchange={(e) => { ownProtect = e.currentTarget.checked; }} data-testid="free-slots-protect" />
           <span>Keep my best by + Genes and by stats</span>
         </label>
       </div>
@@ -275,19 +400,35 @@ async function release() {
         </div>
       {/if}
 
+      {#if keptForTarget.length > 0 && !loading}
+        <details class="kept-target" data-testid="free-slots-target">
+          <summary>
+            {keptForTarget.length} {keptForTarget.length === 1 ? 'animal is' : 'animals are'} never suggested because of your
+            active target "{aim?.name}"
+          </summary>
+          <ul>
+            {#each keptForTarget as { pet, label } (pet.id)}
+              <li><span class="who">{pet.name || 'Unnamed'}</span> <span class="tag">{label}</span></li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+
       {#if failed}
         <p class="msg error" data-testid="free-slots-error">
           Couldn't work out a release order. Close and try again.
         </p>
       {:else if loading}
         <p class="msg" data-testid="free-slots-loading">Working out what you can afford to lose…</p>
+      {:else if target === 0}
+        <p class="msg" data-testid="free-slots-enough">Nobody to release. To make more spaces, change the number.</p>
       {:else if releases.length === 0}
         <!-- With a target set the walk always prices something if it can, so
              an empty list means every animal is excluded or the sex floor
              holds — never that the genetics forbid it. Say which. -->
         <p class="msg" data-testid="free-slots-none">
           {#if plan && keptOut >= pets.length}
-            Every stabled animal is starred, protected as your best, or has no genome to score, so nothing can be suggested.
+            Every stabled animal is starred, {keptForTarget.length > 0 ? 'kept for your target, ' : ''}protected as your best, or has no genome to score, so nothing can be suggested.
           {:else if plan && plan.atFloor.length > 0}
             Releasing any more {heldSexes} would leave too few to breed the pairs these slots are for.
           {:else}
@@ -304,13 +445,28 @@ async function release() {
             breeding capability, ordered by what each clears against what it costs.
           {:else}
             Releasing these {releases.length} costs <strong>{fmt(plan?.totalCost ?? 0)}</strong> slot-units of
-            breeding capability, the cheapest order found.
+            breeding capability{aim ? '' : ', the cheapest order found'}.
           {/if}
           {#if (plan?.totalCleared ?? 0) > 0}
             They take <strong>{fmt(plan?.totalCleared ?? 0)}</strong> slot-units of negative-allele capability
             with them.
           {/if}
         </p>
+
+        {#if aim}
+          <p class="verdict" data-testid="free-slots-target-verdict">
+            For your target "{aim.name}",
+            {#if targetFree === releases.length}
+              {releases.length === 1 ? 'this one costs' : `all ${releases.length} cost`} <strong>nothing</strong>.
+            {:else}
+              {targetFree} of these {releases.length} {targetFree === 1 ? 'costs' : 'cost'} nothing.
+              {targetLost.length > 0
+                ? `Releasing all of them loses ${pluralise(targetLost.length, 'target gene')}.`
+                : 'No target gene is lost, but the marked ones set you back.'}
+            {/if}
+            The order is that of Next steps.
+          </p>
+        {/if}
 
         <!-- Numbered, because the order is load-bearing: each step's cost is
              measured against what remained, so releasing a subset out of
@@ -361,6 +517,12 @@ async function release() {
                     ⚠ {hiddenOf(r.pet)} hidden
                   </span>
                 {/if}
+                {#if aim}
+                  {@const cost = costOf(r.pet)}
+                  {#each costWords(cost) as words (words)}
+                    <span class="tag cost" data-testid="free-slots-target-cost" title={targetTitle(cost)}>{words}</span>
+                  {/each}
+                {/if}
                 {#if r.liabilityRemoved > 0}
                   <span class="tag good" title="Negative-allele capability that leaves with it, in the same slot-units: 0.5 is the only carrier of a negative, 1 the only animal that breeds it true">
                     clears {fmt(r.liabilityRemoved)}
@@ -387,7 +549,7 @@ async function release() {
             {#if plan && plan.atFloor.length > 0}
               Releasing more would leave too few {heldSexes} to breed the pairs these slots are for.
             {:else if plan && keptOut > 0}
-              Starred, protected and unscored animals are excluded, which leaves too few to reach {target}.
+              Starred, {keptForTarget.length > 0 ? 'target, ' : ''}protected and unscored animals are excluded, which leaves too few to reach {target}.
             {:else}
               The rest of the stable is at the minimum needed to keep the score meaningful.
             {/if}
@@ -396,7 +558,8 @@ async function release() {
 
         {#if plan?.next}
           <p class="msg subtle" data-testid="free-slots-next">
-            One more would cost {fmt(plan.next.cost)} ({plan.next.pet.name || 'unnamed'}).
+            One more would cost {fmt(plan.next.cost)}{costWords(costOf(plan.next.pet)).map((w) => `, and it ${w}`).join('')}
+            ({plan.next.pet.name || 'unnamed'}).
           </p>
         {/if}
 
@@ -413,9 +576,9 @@ async function release() {
           </p>
         {/if}
 
-        {#if plan && plan.pinned.length > 0}
+        {#if starred.length > 0}
           <p class="msg subtle" data-testid="free-slots-pinned">
-            Kept regardless: {names(plan.pinned)} — starred pets are never suggested.
+            Kept regardless: {names(starred)} — starred pets are never suggested.
           </p>
         {:else}
           <p class="msg subtle" data-testid="free-slots-nopins">
@@ -476,6 +639,7 @@ async function release() {
   .slots-row { display: flex; align-items: center; gap: var(--space-sm); margin-bottom: var(--space-sm); }
   .slots-row label { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
   .slots-row input { width: 5ch; font: inherit; padding: var(--space-3xs) var(--space-xs); border: 1px solid var(--border-primary); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary); }
+  .space-row { margin-bottom: var(--space-sm); }
   .slots-note { font-size: 12px; color: var(--text-muted); }
   .options-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-md); margin-bottom: var(--space-md); font-size: 12px; color: var(--text-secondary); }
   .options-row label { display: flex; align-items: center; gap: var(--space-xs); }
@@ -501,6 +665,10 @@ async function release() {
   .tag.generic { color: var(--accent-text, var(--accent)); }
   .focus-row { align-items: flex-start; }
   .focus-note { flex: 1 1 220px; min-width: 0; font-size: 11px; color: var(--text-muted); line-height: 1.4; white-space: normal; }
+  .kept-target { margin-bottom: var(--space-md); font-size: 13px; color: var(--text-secondary); }
+  .kept-target summary { cursor: pointer; }
+  .kept-target ul { list-style: none; margin: var(--space-xs) 0 0; padding: 0; }
+  .kept-target li { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-3xs) 0; }
   .foot-note { flex: 1; font-size: 11px; color: var(--text-muted); }
   .foot-note.error { color: var(--danger-text, var(--text-primary)); font-weight: 600; }
 </style>

@@ -15,6 +15,7 @@ import TargetHint from '#lib/components/capture/TargetHint.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import PageHeader from '#lib/components/shared/PageHeader.svelte';
 import PetActions from '#lib/components/shared/PetActions.svelte';
+import StableOverWarning from '#lib/components/shared/StableOverWarning.svelte';
 import { assessWildPet, projectWildAttributes } from '#lib/services/captureService.js';
 import { getAllAttributeNames, getAllAttributes, normalizeSpecies } from '#lib/services/configService.js';
 import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
@@ -25,6 +26,7 @@ import { captureView } from '#lib/stores/capture.svelte.js';
 import { myPetsView, requestOpenPet } from '#lib/stores/mypets.svelte.js';
 import { appState, pets } from '#lib/stores/pets.js';
 import { settings, settingsActions } from '#lib/stores/settings.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, GeneType } from '#lib/types/index.js';
 import {
@@ -88,12 +90,10 @@ const activeTarget = keyedResource(
   },
 );
 const target = $derived(activeTarget.value?.target ?? null);
-const targetSlots = $derived((($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>)[species]);
 const targetOptions = $derived(
   guideOptions(
     species,
     $pets.filter((p) => p.stabled),
-    targetSlots,
   ),
 );
 /** What the advice on the target depends on. */
@@ -102,10 +102,9 @@ const targetKey = $derived(
     ? JSON.stringify([
         target.id,
         target.updatedAt,
-        targetSlots,
         targetOptions.picked,
         targetOptions.first,
-        targetOptions.slots,
+        targetOptions.pairs,
         [...(targetOptions.busy ?? [])],
         [...(targetOptions.pinned ?? [])],
       ])
@@ -242,6 +241,7 @@ const words = $derived.by((): AdviceWords => {
     nameOf: (petId) => names.get(petId) ?? '',
     id,
     gene: (i) => `${id(i)} (${targetEffectText(i)})`,
+    space: $stableSpace,
   };
 });
 function targetEffectText(i: number): string {
@@ -341,6 +341,7 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
   <PageHeader subtitle="Capture or let go the wild horse you just analysed. A capture is suggested only for an allele you pinned, {target ? 'for what your active target needs, ' : ''}or when it is a better parent than your weakest horse of its sex: a capture starts a cooldown, and stable space is small." />
 
   <div class="cv-body">
+    <StableOverWarning />
     {#if !wild}
       <EmptyState
         icon="🌿"
@@ -448,7 +449,6 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
               reading={assessment.value.target}
               shown={onTarget}
               {words}
-              slots={targetSlots}
               effect={targetEffectText}
             />
           {/if}

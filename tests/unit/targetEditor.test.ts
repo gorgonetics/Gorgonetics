@@ -27,6 +27,20 @@ describe('targetEditor', () => {
     expect(targetEditor.targets).toHaveLength(2);
   });
 
+  it('creates a target from a named draft, and leaves the active one active', async () => {
+    await targetEditor.create();
+    const draft = { name: 'Ash', breed: 'Kurbone', genes: genes({ '01A1': 'R' }) };
+    await targetEditor.create(draft);
+    expect(targetEditor.open).toMatchObject({ name: 'Ash', active: false, breed: 'Kurbone' });
+    expect(openGenes()).toEqual({ '01A1': 'R' });
+    await targetEditor.create(draft);
+    expect(targetEditor.targets.map((t) => [t.name, t.active])).toEqual([
+      ['Target 1', true],
+      ['Ash', false],
+      ['Ash (2)', false],
+    ]);
+  });
+
   it('saves edits, undo and redo in order', async () => {
     await targetEditor.create();
     targetEditor.edit({ breed: null, genes: genes({ '01A1': 'R' }) });

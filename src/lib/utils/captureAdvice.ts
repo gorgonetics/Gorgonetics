@@ -15,7 +15,7 @@
  *    foals, so this is a strict test.
  *
  *  - **The target genome** — the species has an active one, and the animal is
- *    worth a capture for it (`captureTarget`), even when its slots are full.
+ *    worth a capture for it (`captureTarget`), whether or not there is a space for it.
  *
  * Everything else is shown as information, because with a small stable nearly
  * every animal brings something:

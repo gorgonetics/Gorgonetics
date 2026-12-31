@@ -46,6 +46,7 @@ Gorgonetics is a native desktop app for genetic breeding analysis in Project Gor
 - **`demoService.ts`**: First-launch gene template + demo pet loading
 - **`publishedImpactsService.ts`**: Bundled published gene impacts (`assets/impacts/`), laid under the player's own study
 - **`targetGenomeService.ts`**: Saved target genomes (wanted genes per species, one active)
+- **`petTargetService.ts`**: The active target read against the roster's pets, and a pet's genome as a new target
 
 ### Stores (`src/lib/stores/`)
 - **`pets.js`**: Pet list, selection, gene editing state, tab state

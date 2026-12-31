@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { breedingView } from '#lib/stores/breeding.svelte.js';
+import { pets } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
 import { GeneType, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
@@ -17,16 +17,13 @@ const GENOMES = new Map([
   [3, genome(R, x, D)], // Clover, female
   [4, genome(D, D, R)], // Daisy, female
   [5, genome(R, R, R)], // Elm, no usable gender
+  [6, genome(D, D, D)], // Fir and Gum, only in the test of the releases
+  [7, genome(D, D, D)],
 ]);
 
 vi.mock('#lib/utils/petLoci.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('#lib/utils/petLoci.js')>()),
   loadAllPetLoci: vi.fn(async (ids: number[]) => new Map(ids.map((id) => [id, GENOMES.get(id)]))),
-}));
-
-vi.mock('#lib/services/settingsService.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('#lib/services/settingsService.js')>()),
-  setSetting: vi.fn(async () => {}),
 }));
 
 // jsdom has no layout, so the grid keeps its fallback cell size.
@@ -59,7 +56,7 @@ const gene = {
 // Only the first gene has a measured size.
 const SIZES: AttributeMagnitudes = { points: new Map([['01A1:recessive', 8]]), coverage: new Map() };
 
-async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R])), props = {}) {
+async function show(stabled = PETS, targets = new Map(IDS.map((id) => [id, R])), props = {}) {
   const view = render(BreedingGuide, {
     species: 'beewasp',
     targetName: 'Perfect',
@@ -68,10 +65,10 @@ async function show(pets = PETS, targets = new Map(IDS.map((id) => [id, R])), pr
     targets,
     magnitudes: SIZES,
     sizesLoading: false,
-    pets,
+    pets: stabled,
     ...props,
   } as never);
-  if (pets.length > 0 && targets.size > 0) await waitFor(() => screen.getByTestId('guide-standing'));
+  if (stabled.length > 0 && targets.size > 0) await waitFor(() => screen.getByTestId('guide-standing'));
   return view;
 }
 
@@ -85,8 +82,9 @@ describe('BreedingGuide', () => {
     breedingView.guideLine = {};
     breedingView.guideFirst = {};
     breedingView.parallelPairs = 6;
-    settings.update((all) => ({ ...all, 'target.stableSlots': {} }));
     breedingView.benchedIds = new Set();
+    pets.set([]);
+    settings.set({});
   });
   afterEach(cleanup);
 
@@ -164,27 +162,70 @@ describe('BreedingGuide', () => {
 
   it('says who can go, and that it is for this target only', async () => {
     await show();
-    expect(text('guide-release')).toContain('Can be released: 1 pet');
-    expect(text('guide-release')).toContain('This is for Perfect only');
-    expect(text('guide-release')).toMatch(/Birch ?It has no gene that your line lacks/);
+    expect(text('guide-room')).toContain('1 can go at no cost to the target');
+    expect(text('guide-release')).toContain('The order is by what Perfect loses');
+    expect(text('guide-release')).toMatch(/1 ?Birch ?none ?It has no gene that your line lacks/);
     await fireEvent.change(screen.getByTestId('guide-check-pick'), { target: { value: '2' } });
     expect(text('guide-check-result')).toContain("Don't keep");
     cleanup();
     await show(PETS.map((p) => (p.id === 2 ? { ...p, starred: true } : p)));
-    expect(text('guide-release')).toContain('Can be released: 0 pets');
+    expect(text('guide-room')).toContain('0 can go at no cost to the target');
+    expect(text('guide-release')).not.toContain('Birch');
   });
 
-  it('keeps to the slots the player gives, and remembers them by species', async () => {
+  it('counts the releases that the pairs need from the stable size', async () => {
+    const all = [...PETS, pet(6, 'Fir', 'Male'), { ...pet(7, 'Gum', 'Female'), starred: true }];
+    pets.set(all);
+    settings.set({ 'stable.size': 20 });
+    await show(all);
+    const pairs = crosses().length;
+    const rows = () => screen.getByTestId('guide-release').querySelectorAll('tbody tr');
+    expect(pairs).toBeGreaterThan(0);
+    expect(text('guide-room')).toContain('so no release is needed');
+    expect(text('guide-release-sum')).toBe('No release is needed now.');
+    expect(rows()).toHaveLength(0);
+    expect(screen.queryByTestId('guide-spaces')).toBeNull();
+    // The player may still ask for more.
+    await fireEvent.change(screen.getByTestId('guide-extra'), { target: { value: '1' } });
+    expect(rows()).toHaveLength(1);
+    await fireEvent.change(screen.getByTestId('guide-extra'), { target: { value: '0' } });
+    // Full: one release for each foal.
+    settings.set({ 'stable.size': 7 });
+    await waitFor(() => expect(rows()).toHaveLength(pairs));
+    expect(text('guide-room')).toContain(`Release ${pairs} pet`);
+    // Over-full: those that do not fit must go too, and only three can.
+    settings.set({ 'stable.size': 4 });
+    await waitFor(() => expect(text('guide-release-sum')).toContain(`${pairs + 3} pets must go before you breed`));
+    expect(text('guide-release-sum')).toContain('That leaves a space for 0 of the');
+    expect(text('guide-breed-now')).toContain('3 too many');
+  });
+
+  it('says how many spaces remain with a foal that stays', async () => {
+    pets.set(PETS);
+    settings.set({ 'stable.size': 6 });
     await show();
-    expect(text('guide-room')).toContain('The plan uses 3 of your 5 stabled pets');
-    const slots = screen.getByTestId('guide-slots');
-    expect((slots as HTMLInputElement).value).toBe('');
-    await fireEvent.change(slots, { target: { value: '2' } });
-    expect(text('guide-room')).toContain('The plan uses 2 of your 5 stabled pets');
-    expect(text('guide-release')).toMatch(/Daisy ?It does not fit in your 2 slots. No pet that stays has 02A1/);
-    expect(get(settings)['target.stableSlots']).toEqual({ beewasp: 2 });
-    await fireEvent.change(slots, { target: { value: '' } });
-    expect((slots as HTMLInputElement).value).toBe('');
+    await fireEvent.change(screen.getByTestId('guide-check-pick'), { target: { value: '4' } });
+    expect(text('guide-check-space')).toBe('With it in your stable, 1 space is free.');
+  });
+
+  it('asks for a space for each pair, and says what more spaces would cost', async () => {
+    // Three pets always stay, so it takes six that can breed to release three.
+    await show([...PETS, pet(6, 'Fir', 'Male'), { ...pet(7, 'Gum', 'Female'), starred: true }]);
+    const pairs = crosses().length;
+    expect(text('guide-room')).toContain(`${pairs} empty space`);
+    expect(text('guide-room')).toContain('The plan counts on 3 of your 7 stabled pets');
+    const spaces = screen.getByTestId('guide-spaces') as HTMLInputElement;
+    expect(spaces.value).toBe(String(pairs));
+    const rows = () =>
+      [...screen.getByTestId('guide-release').querySelectorAll('tbody tr')].map((tr) => tr.textContent);
+    await fireEvent.change(spaces, { target: { value: '3' } });
+    // The plan keeps its size. The third one is the only pet with 02A1.
+    expect(text('guide-room')).toContain('The plan counts on 3 of your 7 stabled pets');
+    expect(rows()).toHaveLength(3);
+    expect(rows()[2]).toMatch(/^3 ?Daisy.*loses 1 target gene.*no other pet has: 02A1/);
+    expect(text('guide-release-sum')).toContain('Releasing these 3 loses 1 target gene: 02A1');
+    await fireEvent.change(spaces, { target: { value: '5' } });
+    expect(text('guide-release-sum')).toContain('Only 3 pets can go');
   });
 
   it('says so when nothing is stabled, or no gene is set', async () => {

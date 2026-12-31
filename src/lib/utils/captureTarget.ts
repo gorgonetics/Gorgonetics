@@ -16,6 +16,7 @@
 import {
   betters,
   buildGuide,
+  cheapest,
   classify,
   type GuideGene,
   type GuideOptions,
@@ -23,6 +24,7 @@ import {
   type Line,
   type Release,
 } from '#lib/utils/breedingGuide.js';
+import type { StableSpace } from '#lib/utils/stableSpace.js';
 import { pluralise } from '#lib/utils/string.js';
 
 /** A donor is clearly cheaper from this many genes fewer to recover, */
@@ -61,23 +63,19 @@ export interface Brought {
   best: { id: number; average: number } | null;
 }
 
-/** Where it goes, so that the stable does not grow past the slots of the target. */
-export type CaptureRoom =
-  /** The plan has a slot for it. With no slot limit, `release` is a pet the plan does not need. */
-  | { kind: 'free'; release: Release | null }
-  /** The plan has a slot that it holds for a foal. */
-  | { kind: 'foal' }
-  /** The plan counts on it, and no longer on these. */
-  | { kind: 'replaces'; releases: Release[] }
+/** A capture takes one empty space. What it does to the plan, and who can make that space. */
+export interface CaptureRoom {
+  /** The plan would count on it. If not, it only takes a space. */
+  counts: boolean;
   /**
-   * The slots are full with animals the plan puts first. `release` is the one
-   * to let go for it, one that costs no gene if there is one. Null when all of
-   * them are in the line, starred or benched. The plan would count on it by
-   * itself with `needs` slots.
+   * The stabled animal whose release costs the target the least once this one
+   * is there. Null when the plan does not count on it, or when nobody can go:
+   * all are in the line, starred or benched.
    */
-  | { kind: 'full'; release: Release | null; needs: number }
-  /** The plan would not count on it, whatever the number of slots. */
-  | { kind: 'unused' };
+  release: Release | null;
+  /** The plan counted on that animal before, and does not with this one in the stable. */
+  replaces: boolean;
+}
 
 export interface TargetAdvice {
   /** It has a gene no stabled animal has, or the plan would count on it as a cheaper donor. */
@@ -144,43 +142,16 @@ export function targetAdvice(
       (a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || genes[b.index].worth - genes[a.index].worth,
     );
 
-  // The plan with it in the stable, around the same line.
-  const withIt = (room: number, pinned = options.pinned) =>
-    buildGuide(genes, [...stable, wild], {
-      ...options,
-      pinned,
-      room,
-      picked: { sire: line.sire?.id, dam: line.dam?.id },
-    });
-  const counts = (guide: typeof before) => guide.uses.some((u) => u.member.pet.id === wild.id);
-  const wantedAtAll = counts(withIt(Number.POSITIVE_INFINITY));
-  const total = options.room ?? Number.POSITIVE_INFINITY;
-  const after = withIt(total);
-  const room = ((): CaptureRoom => {
-    if (!wantedAtAll) return { kind: 'unused' };
-    const had = new Set(before.uses.map((u) => u.member.pet.id));
-    const releases = after.releases.filter((r) => had.has(r.member.pet.id));
-    const isIn = counts(after);
-    // Not in the plan, or nobody can be named to go, for instance because the others are starred.
-    if (!isIn || (releases.length === 0 && before.uses.length >= total)) {
-      let needs = Math.max(total, before.uses.length) + 1;
-      while (needs <= stable.length && !counts(withIt(needs))) needs++;
-      // The plan as it is when it has to hold this animal. Its releases start with those that lose nothing.
-      // One is let go, so a gene is lost only when no other animal has it, in the plan or not.
-      const others = (r: Release) => [...stable, wild].filter((p) => p.id !== r.member.pet.id);
-      const forced = withIt(total, new Set([...(options.pinned ?? []), wild.id]))
-        .releases.map((r) => ({ ...r, lost: r.lost.filter((i) => !others(r).some((p) => (p.copies[i] ?? 0) > 0)) }))
-        .sort((x, y) => x.lost.length - y.lost.length);
-      const leaves = (list: readonly Release[]) => list.find((r) => had.has(r.member.pet.id)) ?? list[0];
-      const release = leaves(forced.filter((r) => r.lost.length === 0)) ?? leaves(forced) ?? null;
-      return { kind: 'full', release, needs };
-    }
-    if (releases.length > 0) return { kind: 'replaces', releases };
-    const foals = before.crosses.filter((c) => c.room.slot).length;
-    if (before.uses.length + foals >= total) return { kind: 'foal' };
-    const spare = total === Number.POSITIVE_INFINITY ? after.releases.find((r) => r.lost.length === 0) : undefined;
-    return { kind: 'free', release: spare ?? null };
-  })();
+  // The plan with it in the stable, around the same line. It is not captured to be released.
+  const after = buildGuide(genes, [...stable, wild], {
+    ...options,
+    pinned: new Set([...(options.pinned ?? []), wild.id]),
+    picked: { sire: line.sire?.id, dam: line.dam?.id },
+  });
+  const counts = after.uses.some((u) => u.member.pet.id === wild.id);
+  const release = (counts && cheapest(after, wild.id)) || null;
+  const replaces =
+    release !== null && release.reason !== 'plan' && before.uses.some((u) => u.member.pet.id === release.member.pet.id);
 
   const fresh = new Set(brings.filter((b) => b.kind === 'new').map((b) => b.index));
   const usualCost = median(
@@ -189,7 +160,7 @@ export function targetAdvice(
   const own = wild.male ? line.sire : line.dam;
   const only = !stable.some((p) => p.male === wild.male);
   return {
-    worth: fresh.size > 0 || (wantedAtAll && brings.some((b) => b.kind === 'cheaper')),
+    worth: fresh.size > 0 || (counts && brings.some((b) => b.kind === 'cheaper')),
     line,
     brings,
     alreadyInLine: line.open.filter((i) => (wild.copies[i] ?? 0) > 0),
@@ -205,7 +176,7 @@ export function targetAdvice(
     hidden: wild.copies.filter((c) => c === null).length,
     hiddenMissing: missing.filter((i) => wild.copies[i] === null).length,
     inLine: only ? 'only' : own && betters(genes, classify(genes, line, wild), own) ? { better: own } : null,
-    room,
+    room: { counts, release, replaces },
   };
 }
 
@@ -219,6 +190,8 @@ export interface AdviceWords {
   gene: (index: number) => string;
   /** A gene id. */
   id: (index: number) => string;
+  /** The room in the stable; null when its size is not known. */
+  space?: StableSpace | null;
 }
 
 /** Genes named in a sentence before "and N more". */
@@ -308,38 +281,34 @@ export function costText(a: TargetAdvice, words: AdviceWords): string {
   return `${drop}${unknown}${poor}`;
 }
 
-/** Where it goes in the stable. `slots` is the limit the player set, or undefined. */
-export function roomText(a: TargetAdvice, words: AdviceWords, slots: number | undefined): string {
-  const { nameOf, foal, id } = words;
-  const limit = slots === undefined ? '' : pluralise(slots, 'slot');
-  switch (a.room.kind) {
-    case 'unused':
-      return 'The plan would not count on it, so it would only take a place in your stable.';
-    case 'full': {
-      const full = `The ${limit} for this target ${slots === 1 ? 'is' : 'are'} full.`;
-      const later = `Next steps puts other pets first until it has ${a.room.needs} slots.`;
-      const go = a.room.release;
-      if (!go) return `${full} No pet can be released for it: all are in your main line, starred or benched. ${later}`;
-      const name = nameOf(go.member.pet.id);
-      if (go.lost.length === 0) return `${full} To make room, release ${name}: that loses no target gene. ${later}`;
-      return `${full} No pet can be released without losing a target gene. The least loss is ${name}, with ${listed(go.lost, id)}. ${later}`;
-    }
-    case 'foal':
-      return `It would take one of the ${limit} for this target that the plan holds for a ${foal}.`;
-    case 'replaces': {
-      const lost = a.room.releases.flatMap((r) => r.lost);
-      const names = listed(
-        a.room.releases.map((r) => r.member.pet.id),
-        nameOf,
-      );
-      return `It takes the place of ${names} in the plan.${lost.length > 0 ? ` No other pet in the plan has ${listed([...new Set(lost)], id)}, so you would lose ${new Set(lost).size === 1 ? 'it' : 'them'}.` : ''}`;
-    }
-    case 'free': {
-      if (slots !== undefined) return `The plan has a free slot for it in the ${limit} for this target.`;
-      const go = a.room.release;
-      return `You set no slot limit for this target, so it takes one more place in your stable.${go ? ` To make room, ${nameOf(go.member.pet.id)} can be released.` : ''}`;
-    }
-  }
+/** The space it needs, and who can make it. This does not change whether it is worth a capture. */
+export function roomText(a: TargetAdvice, words: AdviceWords): string {
+  const { nameOf, id } = words;
+  const { counts, release, replaces } = a.room;
+  const stable = words.space ?? null;
+  const free = stable !== null && stable.free > 0;
+  const space = !stable
+    ? 'It needs one empty space in your stable.'
+    : free
+      ? `It needs one empty space, and you have ${stable.free}.`
+      : `It needs one empty space, and you have none, so ${stable.over > 0 ? `${stable.over + 1} pets` : 'a pet'} must go first.`;
+  if (!counts) return `${space} The plan would not count on it, so that space is better kept for a ${words.foal}.`;
+  // With a free space, a release is only worth naming when this animal makes it possible.
+  if (free && !(release && replaces)) return space;
+  if (!release) return `${space} No pet can be released for it: all are in your main line, starred or benched.`;
+  const name = nameOf(release.member.pet.id);
+  if (free) return `${space} With this animal, the plan does not need ${name} any more, so you can release it.`;
+  const make = stable
+    ? `${space} ${stable.over > 0 ? 'Start with' : 'Release'} ${name}:`
+    : `${space} If you have none, release ${name}:`;
+  if (replaces) return `${make} with this animal, the plan does not need it any more.`;
+  const costs = [
+    release.lost.length > 0 ? `loses ${listed(release.lost, id)}, which no other pet has` : '',
+    release.restarts.length > 0 ? `means that ${listed(release.restarts, id)} must be brought in again` : '',
+    release.pair ? 'breaks a pair to breed now' : '',
+  ].filter(Boolean);
+  if (costs.length === 0) return `${make} that costs the target nothing.`;
+  return `${make} it is the cheapest one to release, but that ${costs.join(', and ')}.`;
 }
 
 /** Target genes its genome does not show, or an empty text. */

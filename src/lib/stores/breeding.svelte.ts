@@ -106,20 +106,27 @@ export const breedingView = $state({
   scrollLeft: 0,
 });
 
-/**
- * What the player set for the guide towards a target. `room` is the stable
- * slots for the target; the size of the stable is not known, so without them
- * there is no limit.
- */
-export function guideOptions(species: string, pets: readonly Pet[], room: number | undefined): GuideOptions {
+/** Show the target editor of a species the next time the Breed tab opens. */
+export function showTargetEditor(species: string): void {
+  if (breedingView.species !== species) {
+    breedingView.species = species;
+    breedingView.offspringBreed = '';
+    breedingView.scrollTop = 0;
+    breedingView.scrollLeft = 0;
+  }
+  breedingView.mode = 'target';
+  breedingView.targetView = 'edit';
+}
+
+/** What the player set for the guide towards a target. */
+export function guideOptions(species: string, pets: readonly Pet[]): GuideOptions {
   return {
-    room: room ?? Number.POSITIVE_INFINITY,
     // A benched pet is breeding already: it keeps its place, but is in no new pair.
     busy: breedingView.benchedIds,
     pinned: new Set(pets.filter((p) => p.starred).map((p) => p.id)),
     picked: breedingView.guideLine[species],
     first: breedingView.guideFirst[species],
-    slots: breedingView.parallelPairs,
+    pairs: breedingView.parallelPairs,
   };
 }
 

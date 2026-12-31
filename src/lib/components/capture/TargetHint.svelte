@@ -4,8 +4,11 @@
  * main line, where it goes in the stable, what it brings, and its genome with
  * the genes that decide marked. The verdict itself is in the Capture tab.
  */
+
 import TargetGrid, { type TargetCell } from '#lib/components/breeding/TargetGrid.svelte';
+import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import type { TargetReading } from '#lib/services/captureService.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { Gender } from '#lib/types/index.js';
 import {
   type AdviceWords,
@@ -26,12 +29,10 @@ interface Props {
   /** The advice for each sex the animal can have. */
   shown: readonly { sex: Gender; target: TargetAdvice }[];
   words: AdviceWords;
-  /** Stable slots for the target, or undefined for no limit. */
-  slots: number | undefined;
   effect: (index: number) => string;
 }
 
-const { breed, reading, shown, words, slots, effect }: Props = $props();
+const { breed, reading, shown, words, effect }: Props = $props();
 
 /** Rows drawn before "Show all". */
 const ROWS = 10;
@@ -41,7 +42,7 @@ const list = $derived(reading.list);
 /** What it brings and costs is the same for both sexes; only its place in the stable differs. */
 const advice = $derived(shown[0].target);
 const rooms = $derived.by(() => {
-  const texts = shown.map(({ sex, target }) => ({ sex, text: roomText(target, words, slots) }));
+  const texts = shown.map(({ sex, target }) => ({ sex, text: roomText(target, words) }));
   const same = texts.every((r) => r.text === texts[0].text);
   return same ? [{ sex: null, text: texts[0].text }] : texts;
 });
@@ -136,6 +137,8 @@ const copiesText = (gene: string, target: 'D' | 'R') => {
     <p class="ct-note" role="alert">Could not load the effect sizes, so every effect counts as 1 point here.</p>
   {/if}
   <p data-testid="capture-cost"><strong>Cost</strong>: {costText(advice, words)}</p>
+  <!-- With too many pets, the Capture tab warns at its top. -->
+  {#if !$stableSpace?.over}<StableSpaceLine />{/if}
   {#each rooms as r (r.sex)}
     <p data-testid="capture-room">
       <strong>Room{r.sex ? ` as a ${r.sex === Gender.MALE ? 'male' : 'female'}` : ''}</strong>: {r.text}

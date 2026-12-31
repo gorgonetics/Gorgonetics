@@ -251,13 +251,45 @@ test.describe('Next steps', () => {
     await expect(page.getByTestId('guide-pets').locator('tbody tr')).toHaveCount(2);
     await expect(page.getByTestId('guide-missing')).toContainText('Not in your stable');
 
-    // Every pet is in the plan, and the slots are the player's to set.
-    await expect(page.getByTestId('guide-room')).toContainText('The plan uses 2 of your 2 stabled pets');
-    await expect(page.getByTestId('guide-release')).toContainText('Can be released: 0 pets');
+    // Every pet is in the plan, and the only pair needs one space. The line itself is never released.
+    await expect(page.getByTestId('guide-room')).toContainText('This pair needs 1 empty space');
+    await expect(page.getByTestId('guide-room')).toContainText('The plan counts on 2 of your 2 stabled pets');
     await expect(page.getByTestId('guide-place')).toBeVisible();
-    await page.getByTestId('guide-slots').fill('9');
-    await page.getByTestId('guide-slots').blur();
-    await expect(page.getByTestId('guide-slots')).toHaveValue('9');
+    await expect(page.getByTestId('guide-spaces')).toHaveValue('1');
+
+    // The size is set and edited where the free spaces show, and pets of all species count.
+    const guide = page.getByTestId('breeding-guide');
+    const size = guide.getByTestId('stable-size');
+    await expect(guide.getByTestId('stable-space')).toContainText('Set your stable size');
+    await size.fill('29');
+    await size.press('Tab');
+    await expect(page.getByTestId('guide-room')).toContainText('so no release is needed');
+    const used = Number((await guide.getByTestId('stable-space').innerText()).match(/\((\d+) stabled/)?.[1]);
+    expect(used).toBeGreaterThan(2);
+    await size.fill(String(used));
+    await size.press('Tab');
+    await expect(guide.getByTestId('stable-space')).toContainText('0 of');
+    await expect(page.getByTestId('guide-room')).toContainText('Release 1 pet first');
+
+    // More pets marked stabled than fit: the same warning in Next steps, Capture, My Pets and its dialog.
+    await size.fill('1');
+    await size.press('Tab');
+    const over = page.getByTestId('stable-over');
+    const tooMany = `${used} pets are marked stabled`;
+    await expect(guide.getByTestId('stable-over')).toContainText(tooMany);
+    await expect(guide.getByTestId('stable-over')).toContainText(`${used - 1} too many`);
+    await page.getByTestId('tab-capture').click();
+    await expect(over).toContainText(tooMany);
+    await page.getByTestId('stable-over-show').click();
+    await expect(page.getByTestId('my-pets')).toBeVisible();
+    await expect(over).toContainText(tooMany);
+    await expect(page.locator('[data-testid="roster"] tbody tr')).toHaveCount(used);
+    // Correcting the size clears it.
+    await page.getByTestId('stable-size').fill(String(used));
+    await page.getByTestId('stable-size').press('Tab');
+    await expect(over).toHaveCount(0);
+    await page.getByTestId('tab-breed').click();
+    await expect(guide.getByTestId('stable-space')).toContainText('0 of');
 
     await page.getByTestId('guide-check-pick').selectOption('Roach');
     await expect(page.getByTestId('guide-check-result')).toContainText('Keep');

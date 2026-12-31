@@ -2,7 +2,7 @@
 /**
  * Roster — the My Pets table. A sortable matrix of the filtered pets with
  * Name / Species / Gender / Breed / attributes / Total / +Genes / Quality /
- * Imported, laid out like the Community table (#557): attribute columns are
+ * target / Imported, laid out like the Community table (#557): attribute columns are
  * species-aware, filled only where the attribute applies to that row's
  * species, so every column is useful without choosing a species first.
  * Receives the already-filtered pets from MyPets (one filterPets pass shared
@@ -14,11 +14,17 @@
 import PetActions from '#lib/components/shared/PetActions.svelte';
 import { normalizeSpecies } from '#lib/services/configService.js';
 import { scoreStable } from '#lib/services/geneticQualityService.js';
+import { localPetsRevision } from '#lib/services/petService.js';
+import { loadActiveTargets, loadTargetProgress, type TargetRole, targetPlan } from '#lib/services/petTargetService.js';
+import { attributeMagnitudesFor, studyInputsKey } from '#lib/services/studyService.js';
+import { guideOptions } from '#lib/stores/breeding.svelte.js';
 import { myPetsView, setMyPetsSelection, toggleMyPetsSelection } from '#lib/stores/mypets.svelte.js';
 import { pets as allPets } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
+import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import type { Pet } from '#lib/types/index.js';
 import { ATTRIBUTE_COLUMNS, attributeApplies } from '#lib/utils/attributeColumns.js';
+import { costWords, type PlanPlace, ROLE_NAME } from '#lib/utils/breedingGuide.js';
 import { type GeneticQualityResult, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
 import { qualityRows, rowText } from '#lib/utils/qualityLens.js';
@@ -211,6 +217,110 @@ const genericLed = (pet: Pet): boolean => {
   return !!r && r.atRiskCapability > 0 && r.genericCapability > r.atRiskCapability / 2;
 };
 
+// --- The active target (#674) ---
+
+/** Every species in the collection, not only those shown, so that a filter does not read the targets again. */
+const targetsKey = $derived(
+  $allPets.length > 0
+    ? `${targetEditor.restores}|${[...new Set($allPets.map((p) => normalizeSpecies(p.species)))].sort().join(',')}`
+    : null,
+);
+const targets = keyedResource(
+  () => targetsKey,
+  async (key) => {
+    // An edit made in the Breed tab may still be on its way to the database.
+    await targetEditor.settled();
+    return loadActiveTargets(key.split('|')[1].split(',').filter(Boolean));
+  },
+);
+/** Not known yet whether there is a target, so its columns may still come. */
+const targetsPending = $derived(targetsKey !== null && !targets.value && !targets.error);
+const targetOf = (pet: Pet) => targets.value?.get(normalizeSpecies(pet.species));
+const aimed = $derived(targets.value?.size ? $allPets.filter((p) => targetOf(p)) : []);
+const targetProgress = keyedResource(
+  () =>
+    aimed.length > 0
+      ? `${targetsKey}|${localPetsRevision()}|${aimed.map((p) => `${p.id}${p.stabled ? 's' : ''}`).join(',')}`
+      : null,
+  () => loadTargetProgress(aimed, targets.value ?? new Map()),
+);
+const progressOf = (pet: Pet) => targetProgress.value?.progress.get(pet.id);
+
+function progressTitle(pet: Pet): string {
+  const target = targetOf(pet);
+  if (!target) return '';
+  const p = progressOf(pet);
+  if (!p) return targetProgress.loading ? 'Reading the genomes…' : 'This pet has no saved genome.';
+  return [
+    `${target.name}: ${p.done} of ${p.total} genes in both copies.`,
+    `To go: ${p.one + p.none} (${p.one} with one copy, ${p.none} with none).`,
+    ...(p.hidden > 0 ? [`Hidden in this genome, so not counted as to go: ${p.hidden}.`] : []),
+  ].join('\n');
+}
+
+/** The effect sizes that Next steps weighs the genes by, so that both make the same plan. */
+const targetSizes = keyedResource(
+  () => (aimed.length > 0 ? [...(targets.value?.keys() ?? [])].map(studyInputsKey).join(',') : null),
+  async (key) =>
+    new Map(
+      await Promise.all(
+        key.split(',').map(async (part) => {
+          const species = part.split('|')[0];
+          return [species, await attributeMagnitudesFor(species)] as const;
+        }),
+      ),
+    ),
+);
+/** What Next steps would say each stabled pet is for. */
+const roles = $derived.by(() => {
+  const all = new Map<number, TargetRole>();
+  const loci = targetProgress.value?.stabled;
+  if (!loci) return all;
+  for (const [species, target] of targets.value ?? []) {
+    const magnitudes = targetSizes.value?.get(species);
+    if (!magnitudes) continue;
+    const pets = aimed.filter((p) => p.stabled && normalizeSpecies(p.species) === species);
+    const options = guideOptions(species, pets);
+    for (const [id, role] of targetPlan({ target, pets, loci, magnitudes, options }).roles) all.set(id, role);
+  }
+  return all;
+});
+/** Marked next to the role: what its release costs, or nothing for a pet that is never suggested. */
+function roleMark({ place, cost }: TargetRole): string {
+  if (place === 'go') return 'can go';
+  if (place === 'better') return 'better';
+  // The first is the worst. The tooltip has the rest.
+  return (cost && costWords(cost)[0]) ?? '';
+}
+const PLACE_TITLE: Record<PlanPlace, string> = {
+  used: 'The plan counts on it.',
+  go: 'You can release it at no cost to the target.',
+  better: 'It would do better in the line than the pet there now.',
+  out: 'The plan does not count on it.',
+};
+function costTitle(cost: TargetRole['cost']): string {
+  if (!cost) return '';
+  return [
+    cost.lost.length > 0 ? ` Its release loses ${cost.lost.join(', ')}, which no other pet that stays has.` : '',
+    cost.restarts.length > 0 ? ` Its release starts ${cost.restarts.join(', ')} again from a donor.` : '',
+    cost.pair ? ' It is in a pair to breed now.' : '',
+  ].join('');
+}
+function roleText(pet: Pet): string {
+  const role = roles.get(pet.id);
+  if (!role) return '';
+  const mark = roleMark(role);
+  return ROLE_NAME[role.role] + (mark ? ` (${mark})` : '');
+}
+function roleTitle(pet: Pet): string {
+  const role = roles.get(pet.id);
+  const target = targetOf(pet);
+  if (role && target)
+    return `For ${target.name}: ${ROLE_NAME[role.role]}. ${PLACE_TITLE[role.place]}${costTitle(role.cost)} See Breed, Target, Next steps.`;
+  if (!target) return '';
+  return pet.stabled ? 'No role: it needs a gender and a saved genome.' : 'No role: only stabled pets are in the plan.';
+}
+
 /**
  * Attribute columns that some pet in scope uses. Scope is the species filter
  * alone, not every filter, so columns stay put while the player types in the
@@ -256,6 +366,21 @@ const columns = $derived.by((): Column[] => [
   ...(showQuality
     ? [{ id: 'genetic_quality', label: 'Quality', numeric: true, accessor: (p: Pet) => qualityShare(p) }]
     : []),
+  ...(inScope.some((p) => targetOf(p))
+    ? [
+        {
+          id: 'target_genes',
+          label: 'Target genes',
+          numeric: true,
+          // The share, because the targets of two species differ in size.
+          accessor: (p: Pet) => {
+            const progress = progressOf(p);
+            return progress ? progress.done / progress.total : null;
+          },
+        },
+        { id: 'target_role', label: 'Target role', numeric: false, accessor: roleText },
+      ]
+    : []),
   { id: 'created_at', label: 'Imported', numeric: true, accessor: importedAt },
 ]);
 
@@ -272,6 +397,7 @@ const sorted = $derived.by(() => {
 // If the sorted column disappears (species change drops an attribute), fall
 // back to name so the table doesn't silently sort by a stale, missing column.
 $effect(() => {
+  if (targetsPending) return;
   const ids = new Set(columns.map((c) => c.id));
   if (!ids.has(myPetsView.sortCol)) {
     myPetsView.sortCol = 'name';
@@ -400,6 +526,25 @@ function open(pet: Pet, view?: string): void {
                       {wasScored(pet) ? '—' : '·'}
                     </span>
                   {/if}
+                {:else if col.id === 'target_genes'}
+                  {@const progress = progressOf(pet)}
+                  <span class="target-genes" data-testid="roster-target" title={progressTitle(pet)}>
+                    {#if progress}
+                      {progress.done}/{progress.total}
+                      <span class="to-go">{progress.one + progress.none} to go{progress.hidden > 0 ? `, ${progress.hidden} hidden` : ''}</span>
+                    {:else}
+                      {targetOf(pet) && targetProgress.loading ? '…' : '—'}
+                    {/if}
+                  </span>
+                {:else if col.id === 'target_role'}
+                  {@const role = roles.get(pet.id)}
+                  <span data-testid="roster-target-role" title={roleTitle(pet)}>
+                    {#if role}
+                      {ROLE_NAME[role.role]}{#if roleMark(role)}<span class="wild-mark">{roleMark(role)}</span>{/if}
+                    {:else}
+                      {targetOf(pet) && pet.stabled && (targetProgress.loading || targetSizes.loading) ? '…' : '—'}
+                    {/if}
+                  </span>
                 {:else if col.id === 'created_at'}
                   {value ? formatShortDate(new Date(value)) : '—'}
                 {:else}
@@ -452,6 +597,8 @@ function open(pet: Pet, view?: string): void {
   .quality.explore { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
   .quality.explore:hover { text-decoration: underline; }
   .quality.redundant { color: var(--text-muted); cursor: default; }
+  .target-genes { cursor: help; }
+  .to-go { margin-left: var(--space-2xs); color: var(--text-secondary); font-size: 11px; }
   /* Not measured, not redundant — a distinct mark so an un-stabled pet is
      never mistaken for one whose alleles are all covered elsewhere. */
   .quality.unscored { color: var(--border-primary); }

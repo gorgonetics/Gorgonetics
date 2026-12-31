@@ -19,10 +19,13 @@
  * 3. **Fix**: a male and a female carrier have every kept gene back. Their
  *    foals can breed true for the new gene.
  *
- * Stable space is limited, so the guide also keeps a **plan**: the animals it
- * counts on, which are the line, the furthest carriers, and the few donors that
- * together hold every new gene. The rest can be released, and the plan
- * never starts what its slots cannot hold.
+ * Every foal and every capture needs an empty space in the stable, so the
+ * guide also says who can make room. The **plan** is the animals it counts on:
+ * the line, the parents of the pairs to breed now, the furthest carriers, and
+ * the few donors that together hold every new gene. The rest can be released
+ * at no cost. After those come the animals of the plan, each with what its
+ * release costs the target. The number of spaces to free is the player's, so
+ * the plan itself has no size limit.
  *
  * Genes count as inherited independently. A copy that a genome hides counts as
  * none, and a gene is never listed as missing while an animal hides it.
@@ -34,8 +37,9 @@ import type { ParsedGeneRecord } from '#lib/services/geneService.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 import type { AttributeMagnitudes } from '#lib/utils/attributePoints.js';
 import { lowerValues } from '#lib/utils/foalOutlook.js';
-import type { Allele } from '#lib/utils/geneticQuality.js';
+import { type Allele, MIN_POPULATION } from '#lib/utils/geneticQuality.js';
 import type { PetLoci } from '#lib/utils/petLoci.js';
+import { pluralise } from '#lib/utils/string.js';
 import { geneWorth, type Targets, targetCopies } from '#lib/utils/targetGenome.js';
 
 /** Pairs a player can breed at the same time. */
@@ -188,6 +192,17 @@ export type Role =
   /** Has no gene the line lacks. */
   | 'none';
 
+/** Every role with its name, the most useful first. */
+export const ROLES: readonly (readonly [Role, string])[] = [
+  ['line', 'Main line'],
+  ['spare', 'Spare for the line'],
+  ['ready', 'Ready to fix'],
+  ['carrier', 'Carrier, recovering'],
+  ['donor', 'Donor'],
+  ['none', 'Nothing new'],
+];
+export const ROLE_NAME = Object.fromEntries(ROLES) as Record<Role, string>;
+
 export interface Member {
   pet: GuidePet;
   role: Role;
@@ -258,16 +273,14 @@ export interface Cross {
   room: Room;
 }
 
-/** Where a kept foal of a cross goes, so that the stable does not grow. */
+/** What a kept foal of a cross does to the animals the plan keeps. */
 export interface Room {
   /** The worker is no longer needed once a foal has the gene. */
   replaces: boolean;
   /** Other new genes the plan counts on the worker for, which keep it in the stable. */
   stillFor: number[];
-  /** A kept foal takes a slot of its own. */
-  slot: boolean;
-  /** The animal to release for that slot; null when nothing is left to release. */
-  release: Release | null;
+  /** A kept foal takes nobody's place, so it needs its space for good. */
+  adds: boolean;
 }
 
 // --- The animals the plan counts on ---
@@ -284,20 +297,18 @@ export interface Release {
   /**
    * `superseded`: another animal of its gender has every target copy it has.
    * `covered`: the plan has its new genes in other animals. `spare`: no pair
-   * needs a stand-in. `nothing`: it has no new gene. `room`: the plan would
-   * use it, but the slots do not hold it.
+   * needs a stand-in. `nothing`: it has no new gene. `plan`: the plan counts
+   * on it, so its release costs something or makes the plan use a worse animal.
    */
-  reason: 'superseded' | 'covered' | 'spare' | 'nothing' | 'room';
+  reason: 'superseded' | 'covered' | 'spare' | 'nothing' | 'plan';
+  /** The animals that make it unnecessary, or have its new genes when it is gone. */
   by: Member[];
-  /** New genes that only it has among the animals that stay. */
+  /** New genes that no animal that stays has. */
   lost: number[];
-}
-
-/** A new gene that waits for a slot, and the animal whose release would make one. */
-export interface Held {
-  gene: number;
-  donor: Member;
-  frees: Release | null;
+  /** New genes under way that no carrier that stays has, so their introduction starts again. */
+  restarts: number[];
+  /** The pair to breed now that it is in, while the other parent stays. */
+  pair: Cross | null;
 }
 
 /** An animal that should take the place of a line animal. */
@@ -317,14 +328,20 @@ export interface Guide {
   missing: number[];
   hidden: number[];
   crosses: Cross[];
-  /** Breeding the line itself, when no cross above does and a slot is left. */
+  /** Breeding the line itself, when no cross above does. */
   spareLine: Cross | null;
   /** Animals that would do better in the line than the one there now, such as one the player picked. The best first. */
   upgrades: Upgrade[];
-  /** The animals the plan counts on, and those it does not, the least useful first. */
+  /** The animals the plan counts on. */
   uses: Use[];
+  /** Those it does not count on, the least useful first. All of them can go at no cost to the target. */
   releases: Release[];
-  held: Held[];
+  /**
+   * The animals of the plan that can go after those, the cheapest first. Each
+   * cost is what is lost when all before it have gone. Never the line, a
+   * pinned animal or one that is breeding.
+   */
+  costly: Release[];
 }
 
 export interface GuideOptions {
@@ -332,9 +349,7 @@ export interface GuideOptions {
   /** Genes the player wants first. */
   first?: readonly string[];
   /** Pairs at the same time. */
-  slots?: number;
-  /** Stable slots for the animals of the plan. */
-  room?: number;
+  pairs?: number;
   /** Animals that are breeding already: in no new pair, and never released. */
   busy?: ReadonlySet<number>;
   /** Animals the player pinned: never released. */
@@ -406,49 +421,18 @@ function planUses(
   return [...uses.values()];
 }
 
-/**
- * The animal whose loss costs a plan the least. A gene counts for more the
- * fewer genes its best holder has to recover, so a poor donor goes before a
- * good one even if a gene goes with it. Donors go before carriers.
- */
-function leastUseful(genes: readonly GuideGene[], uses: readonly Use[], can: (u: Use) => boolean): Use | null {
-  const reach = (i: number, list: readonly Use[]) =>
-    Math.max(0, ...list.filter((u) => holds(u.member, i)).map((u) => genes[i].worth / (1 + recoveryCost(u.member))));
-  const loss = (u: Use) => {
-    const rest = uses.filter((o) => o !== u);
-    return u.member.news.reduce((sum, i) => sum + reach(i, uses) - reach(i, rest), 0);
-  };
-  const able = uses.filter((u) => u.why !== 'line' && can(u));
-  const donors = able.filter((u) => u.why === 'donor');
-  let least: { u: Use; loss: number } | null = null;
-  for (const u of donors.length > 0 ? donors : able) {
-    const cost = loss(u);
-    if (!least || cost <= least.loss) least = { u, loss: cost };
-  }
-  return least?.u ?? null;
-}
-
 export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[], options: GuideOptions = {}): Guide {
-  const { picked, first = [], slots = MAX_PARALLEL_PAIRS, room: total = Infinity } = options;
-  const { busy = new Set(), pinned = new Set() } = options;
+  const { picked, first = [], pairs = MAX_PARALLEL_PAIRS, busy = new Set(), pinned = new Set() } = options;
   const line = pickLine(genes, pets, picked);
   const members = pets.map((pet) => classify(genes, line, pet));
   const news = newGenes(genes, line, members, first);
-  const held = new Set(news.map((g) => g.index));
+  const inStable = new Set(news.map((g) => g.index));
   const hides = (i: number) => pets.some((p) => p.copies[i] === null);
-  const absent = line.lacks.filter((i) => !held.has(i)).sort((a, b) => genes[b].worth - genes[a].worth);
+  const absent = line.lacks.filter((i) => !inStable.has(i)).sort((a, b) => genes[b].worth - genes[a].worth);
 
-  // What the slots do not hold drops out, the least useful first and never the line.
   const uses = planUses(genes, line, members, news, first);
   const fixedIds = new Set([...busy, ...pinned]);
-  const fixed = (u: Use) => fixedIds.has(u.member.pet.id);
-  while (uses.length > total) {
-    const drop = leastUseful(genes, uses, (u) => !fixed(u));
-    if (!drop) break;
-    uses.splice(uses.indexOf(drop), 1);
-  }
   const inPlan = new Set(uses.map((u) => u.member.pet.id));
-  let free = total - uses.length;
 
   const used = new Set<number>(busy);
   const crosses: Cross[] = [];
@@ -460,38 +444,23 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
     worker: Member | null,
     gene: number | null,
     chance: number,
-    room: Pick<Room, 'replaces' | 'stillFor' | 'slot'>,
+    room: Room,
   ) => {
     used.add(a.pet.id).add(b.pet.id);
-    if (room.slot) free -= 1;
-    crosses.push({
-      phase,
-      sire: a.pet.male ? a : b,
-      dam: a.pet.male ? b : a,
-      worker,
-      gene,
-      chance,
-      room: { ...room, release: null },
-    });
+    crosses.push({ phase, sire: a.pet.male ? a : b, dam: a.pet.male ? b : a, worker, gene, chance, room });
   };
-  const TAKES_PLACE = { replaces: true, stillFor: [], slot: false };
-  const OWN_SLOT = { replaces: false, stillFor: [], slot: true };
-  /** An idle animal with every kept gene. Spares go first where the plan has a slot for them, so the line stays free. */
-  const partnerFor = (m: Member, spareFrom = 1) =>
+  const TAKES_PLACE: Room = { replaces: true, stillFor: [], adds: false };
+  const ADDS: Room = { replaces: false, stillFor: [], adds: true };
+  /** An idle animal with every kept gene. Spares go first, so the line stays free. */
+  const partnerFor = (m: Member) =>
     members
-      .filter(
-        (p) =>
-          p.pet.male !== m.pet.male &&
-          idle(p) &&
-          (p.role === 'line' || (p.role === 'spare' && (inPlan.has(p.pet.id) || free >= spareFrom))),
-      )
+      .filter((p) => p.pet.male !== m.pet.male && idle(p) && (p.role === 'line' || p.role === 'spare'))
       .sort((a, b) => Number(a.role === 'line') - Number(b.role === 'line'))[0];
-  /** Count on an animal the plan had left out. It takes a slot. */
+  /** Count on an animal the plan had left out. */
   const take = (m: Member, why: Use['why'], kept: number[] = []) => {
     if (inPlan.has(m.pet.id)) return;
     inPlan.add(m.pet.id);
     uses.push({ member: m, why, genes: kept });
-    free -= 1;
   };
   const takeSpare = (m: Member) => {
     if (m.role === 'spare') take(m, 'spare');
@@ -501,7 +470,7 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
     planUses(genes, line, members, news, first, gene).find((u) => u.member === m)?.genes ?? [];
 
   // 0. A line that differs only in genes both animals carry can fix one and lose nothing.
-  if (line.sire && line.dam && slots > 0) {
+  if (line.sire && line.dam && pairs > 0) {
     const { sire, dam } = line;
     const both = line.open.filter((i) => copiesOf(sire, i) > 0 && copiesOf(dam, i) > 0);
     const [a, b] = [classify(genes, line, sire), classify(genes, line, dam)];
@@ -512,18 +481,13 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
   }
   // 1. Finish what is ready: two animals with every kept gene and the same new gene.
   for (const g of news) {
-    if (crosses.length >= slots) break;
+    if (crosses.length >= pairs) break;
     const ready = g.holders.filter((m) => m.role === 'ready' && idle(m));
-    // Animals outside the plan only when there are slots to keep them.
-    for (const list of [ready, ready.filter((m) => inPlan.has(m.pet.id))]) {
-      const pair = [list.find((m) => m.pet.male), list.find((m) => !m.pet.male)];
-      const [sire, dam] = pair;
-      if (!sire || !dam || pair.filter((m) => m && !inPlan.has(m.pet.id)).length > Math.max(0, free)) continue;
-      take(sire, 'carrier', [g.index]);
-      take(dam, 'carrier', [g.index]);
-      add('fix', sire, dam, null, g.index, passes(sire, g.index) * passes(dam, g.index), TAKES_PLACE);
-      break;
-    }
+    const [sire, dam] = [ready.find((m) => m.pet.male), ready.find((m) => !m.pet.male)];
+    if (!sire || !dam) continue;
+    take(sire, 'carrier', [g.index]);
+    take(dam, 'carrier', [g.index]);
+    add('fix', sire, dam, null, g.index, passes(sire, g.index) * passes(dam, g.index), TAKES_PLACE);
   }
   // A parent with another new gene stays, unless one of its gender that is as far has that gene too.
   for (const c of crosses) {
@@ -534,48 +498,29 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
         (i) => !uses.some(({ member: o }) => o !== m && o.pet.male === m.pet.male && o.role === 'ready' && holds(o, i)),
       ),
     );
-    if (needed.length === 0) continue;
-    const slot = free >= 1;
-    if (slot) free -= 1;
-    c.room = { replaces: false, stillFor: [...new Set(needed)], slot, release: null };
+    if (needed.length > 0) c.room = { replaces: false, stillFor: [...new Set(needed)], adds: true };
   }
   const begun = new Set(crosses.map((c) => c.gene));
-  /** Releases that make room for a foal, by cross. */
-  const dropped = new Map<Cross, Member>();
-  // 2. Go on with what is under way, one gene to a pair. This has the first claim on the slots.
+  // 2. Go on with what is under way, one gene to a pair.
   for (const g of news) {
-    if (crosses.length >= slots) break;
+    if (crosses.length >= pairs) break;
     if (begun.has(g.index)) continue;
-    // A spare only if the foal still has a slot after it.
-    const mateFor = (m: Member) => partnerFor(m, 2) ?? partnerFor(m);
     const worker = g.holders.find(
-      (m) => (m.role === 'ready' || m.role === 'carrier') && inPlan.has(m.pet.id) && idle(m) && mateFor(m),
+      (m) => (m.role === 'ready' || m.role === 'carrier') && inPlan.has(m.pet.id) && idle(m) && partnerFor(m),
     );
-    const partner = worker && mateFor(worker);
+    const partner = worker && partnerFor(worker);
     if (!worker || !partner) continue;
     takeSpare(partner);
     begun.add(g.index);
     const ready = worker.role === 'ready';
     const others = ready ? [] : stillFor(worker, g.index);
-    // A foal of the other gender needs its own slot, unless a carrier of that gender is there to replace.
+    // A foal of the other gender takes nobody's place, unless a carrier of that gender is there to replace.
     const mate = g.holders.some((m) => m.pet.male !== worker.pet.male && (m.role === 'ready' || m.role === 'carrier'));
-    let slot = ready || others.length > 0 || !mate;
-    // Finishing comes before starting, so the least useful idle donor makes room when the slots are full.
-    let drop: Use | null = null;
-    if (slot && free < 1) {
-      drop = leastUseful(genes, uses, (u) => u.why === 'donor' && !fixed(u) && idle(u.member));
-      if (drop) {
-        uses.splice(uses.indexOf(drop), 1);
-        inPlan.delete(drop.member.pet.id);
-        free += 1;
-      } else slot = false;
-    }
     add(ready ? 'spread' : 'recover', worker, partner, worker, g.index, passes(worker, g.index), {
       replaces: !ready && others.length === 0,
       stillFor: others,
-      slot,
+      adds: ready || others.length > 0 || !mate,
     });
-    if (drop) dropped.set(crosses[crosses.length - 1], drop.member);
   }
   // 3. Start on new genes: the player's first, then the most worth for the fewest genes to recover.
   const starts = news
@@ -588,79 +533,67 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
     );
   /** The animal of a line of one. */
   const lead = line.sire && line.dam ? null : (line.sire ?? line.dam);
-  const waiting: { m: Member; index: number }[] = [];
   for (const { m, index } of starts) {
-    if (crosses.length >= slots) break;
-    // A spare that has no slot yet is worth one more: without it the gene waits.
-    const partner = partnerFor(m) ?? partnerFor(m, Number.NEGATIVE_INFINITY);
-    if (
-      !inPlan.has(m.pet.id) ||
-      begun.has(index) ||
-      !idle(m) ||
-      !partner ||
-      waiting.some((w) => w.m === m || w.index === index)
-    )
-      continue;
+    if (crosses.length >= pairs) break;
+    if (begun.has(index) || !idle(m)) continue;
+    const partner = partnerFor(m);
+    if (!partner) continue;
     const others = stillFor(m, index);
-    const needs = (others.length > 0 ? 1 : 0) + (partner.role === 'spare' && !inPlan.has(partner.pet.id) ? 1 : 0);
-    if (free < needs) {
-      waiting.push({ m, index });
-      continue;
-    }
     takeSpare(partner);
     begun.add(index);
     add('bring', m, partner, m, index, passes(m, index), {
       replaces: others.length === 0,
       stillFor: others,
       // With a line of one, only a foal of the donor's gender can take its place: the line needs a partner.
-      slot: others.length > 0 || (lead !== null && lead.male !== m.pet.male && free >= 1),
+      adds: others.length > 0 || (lead !== null && lead.male !== m.pet.male),
     });
   }
-  // A gene waits for a slot only if a pair is left for it.
-  waiting.length = Math.min(waiting.length, Math.max(0, slots - crosses.length));
   // 4. A line of one animal needs a partner that breeds true for the same genes.
-  if (lead && crosses.length < slots) {
+  if (lead && crosses.length < pairs) {
     const own = classify(genes, line, lead);
     const partner = members
       .filter((m) => m.pet.male !== lead.male && idle(m) && inPlan.has(m.pet.id))
       .sort((a, b) => recoveryCost(a) - recoveryCost(b))[0];
     if (partner && idle(own)) add('partner', partner, own, partner, null, 1, TAKES_PLACE);
   }
-  // 5. The line itself: its foals have every kept gene, so they are spare line animals. Each takes a slot,
-  // unless it is better than the parent of its gender. One spare of each gender is enough.
+  // 5. The line itself: its foals have every kept gene, so they are spare line animals. One spare of each
+  // gender is enough. After that a foal is worth it only when it is better than the parent of its gender.
   let spareLine: Cross | null = null;
   const enough = [true, false].filter((male) => {
     const spares = members
       .filter((m) => m.role === 'spare' && m.pet.male === male)
       .sort((a, b) => fixedWorth(genes, b.pet) - fixedWorth(genes, a.pet));
     if (spares.some((m) => inPlan.has(m.pet.id) || fixedIds.has(m.pet.id))) return true;
-    if (!line.sire || !line.dam || spares.length === 0 || free < 1) return false;
+    if (!line.sire || !line.dam || spares.length === 0) return false;
     takeSpare(spares[0]);
     return true;
   });
-  if (line.sire && line.dam && (line.open.length > 0 || (free >= 1 && enough.length < 2))) {
-    const room = free >= 1 && enough.length < 2 ? OWN_SLOT : TAKES_PLACE;
+  if (line.sire && line.dam && (line.open.length > 0 || enough.length < 2)) {
+    const room = enough.length < 2 ? ADDS : TAKES_PLACE;
     const [a, b] = [classify(genes, line, line.sire), classify(genes, line, line.dam)];
-    if (idle(a) && idle(b) && crosses.length < slots) add('line', a, b, null, null, 1, room);
+    if (idle(a) && idle(b) && crosses.length < pairs) add('line', a, b, null, null, 1, room);
     else if (
       !busy.has(a.pet.id) &&
       !busy.has(b.pet.id) &&
       !crosses.some((c) => c.sire.pet === line.sire && c.dam.pet === line.dam)
     ) {
-      spareLine = {
-        phase: 'line',
-        sire: a,
-        dam: b,
-        worker: null,
-        gene: null,
-        chance: 1,
-        room: { ...room, release: null },
-      };
+      spareLine = { phase: 'line', sire: a, dam: b, worker: null, gene: null, chance: 1, room };
     }
   }
 
+  // A donor in no pair is worth its space only for a gene that no other animal that stays has, the pinned ones
+  // included. The donors with the most to recover go first, so the better ones stay.
+  const bred = new Set(crosses.flatMap((c) => [c.sire.pet.id, c.dam.pet.id]));
+  const kept = () => members.filter((m) => inPlan.has(m.pet.id) || fixedIds.has(m.pet.id));
+  for (const { member: m } of uses
+    .filter((u) => u.why === 'donor' && !bred.has(u.member.pet.id) && !fixedIds.has(u.member.pet.id))
+    .sort((a, b) => recoveryCost(b.member) - recoveryCost(a.member))) {
+    if (onlyIn(m, kept()).length === 0) inPlan.delete(m.pet.id);
+  }
+  const plan = uses.filter((u) => inPlan.has(u.member.pet.id));
+
   // What the plan does not count on can go.
-  const stay = uses.map((u) => u.member);
+  const stay = kept();
   const upgrades = members.flatMap((m) => {
     const old = m.pet.male ? line.sire : line.dam;
     return old && betters(genes, m, old) ? [{ member: m, over: classify(genes, line, old) }] : [];
@@ -674,19 +607,26 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
     .map((m) => releaseOf(m, stay))
     .sort(
       (a, b) =>
-        a.lost.length - b.lost.length ||
         // An animal that can stand in for the line goes after those that cannot.
         Number(a.member.role === 'spare') - Number(b.member.role === 'spare') ||
         Number(b.reason === 'superseded') - Number(a.reason === 'superseded') ||
         recoveryCost(b.member) - recoveryCost(a.member),
     );
-  // Each foal that takes a slot gets its own release, those that lose nothing first.
-  const named = new Set([...dropped.values()].map((m) => m.pet.id));
-  const harmless = releases.filter((r) => r.lost.length === 0 && !named.has(r.member.pet.id));
-  for (const c of [...crosses, spareLine]) {
-    if (!c?.room.slot) continue;
-    const drop = dropped.get(c);
-    c.room.release = (drop ? releaseOf(drop, stay) : harmless.shift()) ?? null;
+  // Then the plan, one at a time, because a gene goes only with the last animal that has it.
+  const lines = new Set([line.sire?.id, line.dam?.id]);
+  const free = new Set(releases.map((r) => r.member));
+  let rest = members.filter((m) => !free.has(m));
+  let able = plan.map((u) => u.member).filter((m) => !lines.has(m.pet.id) && !fixedIds.has(m.pet.id) && !better.has(m));
+  const costly: Release[] = [];
+  while (able.length > 0) {
+    const [next] = able
+      .map((m) => releaseCost(m, rest, crosses))
+      .sort(
+        (a, b) => compareCost(costKey(genes, a), costKey(genes, b)) || recoveryCost(b.member) - recoveryCost(a.member),
+      );
+    costly.push(next);
+    rest = rest.filter((m) => m !== next.member);
+    able = able.filter((m) => m !== next.member);
   }
 
   return {
@@ -698,31 +638,168 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
     crosses,
     spareLine,
     upgrades,
-    uses,
+    uses: plan,
     releases,
-    held: waiting.map(({ m, index }) => {
-      const least = leastUseful(genes, uses, (u) => u.why === 'donor' && u.member !== m && !fixed(u) && idle(u.member));
-      return { gene: index, donor: m, frees: least ? releaseOf(least.member, stay) : null };
-    }),
+    costly,
   };
 }
 
-/** Why an animal can go, given those that stay. */
+/**
+ * Where an animal stands in the plan. `used`: the plan counts on it. `go`: it
+ * can be released at no cost to the target. `better`: it would do better in
+ * the line than the animal there now. `out`: it is benched or pinned, or it
+ * hides a gene that decides.
+ */
+export type PlanPlace = 'used' | 'go' | 'better' | 'out';
+
+/** The place in the plan of every animal of a guide, by id. */
+export function planPlaces(guide: Guide): Map<number, PlanPlace> {
+  const places = new Map<number, PlanPlace>(guide.members.map((m) => [m.pet.id, 'out']));
+  for (const u of guide.upgrades) places.set(u.member.pet.id, 'better');
+  for (const r of guide.releases) places.set(r.member.pet.id, 'go');
+  for (const u of guide.uses) places.set(u.member.pet.id, 'used');
+  return places;
+}
+
+/** What the release of an animal costs the target, given all the others that stay in the stable. */
+export function releaseCost(m: Member, rest: readonly Member[], crosses: readonly Cross[]): Release {
+  const others = rest.filter((o) => o.pet.id !== m.pet.id);
+  const lost = onlyIn(m, others);
+  const carries = (o: Member) => o.role === 'carrier' || o.role === 'ready';
+  const left = m.news.filter((i) => !lost.includes(i));
+  return {
+    member: m,
+    reason: 'plan',
+    by: bestHolders(left, others),
+    lost,
+    restarts: carries(m) ? left.filter((i) => !others.some((o) => carries(o) && holds(o, i))) : [],
+    pair:
+      crosses.find(({ sire, dam }) => {
+        const mate = sire.pet.id === m.pet.id ? dam : dam.pet.id === m.pet.id ? sire : null;
+        return mate !== null && others.some((o) => o.pet.id === mate.pet.id);
+      }) ?? null,
+  };
+}
+
+/**
+ * The cost of a release as numbers, to compare in this order: the worth of the
+ * genes lost, which only a capture brings back, the worth of the genes to
+ * start again, and whether it breaks a pair to breed now. All are 0 when the
+ * release costs nothing.
+ */
+export function costKey(genes: readonly GuideGene[], r: Pick<Release, 'lost' | 'restarts' | 'pair'>): number[] {
+  const worth = (indexes: readonly number[]) => indexes.reduce((sum, i) => sum + genes[i].worth, 0);
+  return [worth(r.lost), worth(r.restarts), r.pair ? 1 : 0];
+}
+const compareCost = (a: readonly number[], b: readonly number[]) => a.map((v, i) => v - b[i]).find((d) => d !== 0) ?? 0;
+
+/** The cost of a release in a few words each, or none when it costs nothing. */
+export function costWords(cost: { lost: readonly unknown[]; restarts: readonly unknown[]; pair: unknown }): string[] {
+  const words: string[] = [];
+  if (cost.lost.length > 0) words.push(`loses ${pluralise(cost.lost.length, 'target gene')}`);
+  if (cost.restarts.length > 0) words.push(`restarts ${pluralise(cost.restarts.length, 'gene')}`);
+  if (cost.pair) words.push('breaks a pair');
+  return words;
+}
+
+/** The best holder of each of some genes. */
+const bestHolders = (indexes: readonly number[], among: readonly Member[]): Member[] => [
+  ...new Set(
+    indexes.map((i) => among.filter((o) => holds(o, i)).reduce((a, b) => (recoveryCost(b) < recoveryCost(a) ? b : a))),
+  ),
+];
+
+/** What the stable suggests to release for a number of spaces. */
+export interface ReleaseList {
+  /** In this order: each cost is what is lost when all before it have gone. */
+  suggested: Release[];
+  /** Everyone else that could go, in the order that follows. */
+  after: Release[];
+  /** The one that one more space would take, or null when nobody else may go. */
+  next: Release | null;
+  /** Genders that keep more animals out of the list, so that enough pairs stay possible. */
+  short: Gender[];
+}
+
+/**
+ * Whom to release to make a number of spaces. Next steps and "Free up slots"
+ * both use this, so they name the same animals in the same order: the lowest
+ * cost to the target first, then the animal that is less useful to it as a
+ * donor, then the lower Quality.
+ *
+ * The spaces are for foals, and each foal needs a male and a female, so a
+ * gender keeps as many animals as pairs that the stable can form afterwards,
+ * up to one pair for each space.
+ */
+export function suggestReleases(
+  genes: readonly GuideGene[],
+  guide: Guide,
+  spaces: number,
+  options: {
+    /** Quality by animal id. */
+    quality?: ReadonlyMap<number, number>;
+    /** Animals not to suggest, besides those that the guide never releases. */
+    except?: ReadonlySet<number>;
+  } = {},
+): ReleaseList {
+  const { quality, except } = options;
+  const count = Math.max(0, Math.min(Math.floor(spaces), guide.members.length - MIN_POPULATION));
+  const floor = Math.floor(Math.min(count, (guide.members.length - count) / 2));
+  const free = new Map(guide.releases.map((x) => [x.member, x]));
+  let rest: Member[] = guide.members;
+  let able = [...guide.releases, ...guide.costly].map((x) => x.member).filter((m) => !except?.has(m.pet.id));
+  const held = (m: Member) => rest.filter((o) => o.pet.male === m.pet.male).length <= floor;
+  /** What decides, the lowest first. */
+  const key = ({ member: m, ...cost }: Release) => [
+    ...costKey(genes, cost),
+    free.has(m) ? 0 : 1,
+    // An animal that can stand in for the line goes after those that cannot.
+    m.role === 'spare' ? 1 : 0,
+    free.get(m)?.reason === 'superseded' ? 0 : 1,
+    -recoveryCost(m),
+    quality?.get(m.pet.id) ?? 0,
+    m.pet.id,
+  ];
+  const pick = (among: readonly Member[]): Release | null =>
+    among
+      .map((m) => releaseCost(m, rest, guide.crosses))
+      .map((cost) => ({ cost, key: key(cost) }))
+      .sort((a, b) => compareCost(a.key, b.key))[0]?.cost ?? null;
+  const take = (list: Release[], cost: Release) => {
+    const m = cost.member;
+    const plain = free.get(m);
+    // The reason the guide gives holds while the animals it names are there.
+    const holdsTrue = plain && costWords(cost).length === 0 && plain.by.every((o) => rest.includes(o));
+    list.push(holdsTrue ? plain : cost);
+    rest = rest.filter((o) => o !== m);
+    able = able.filter((o) => o !== m);
+  };
+  const suggested: Release[] = [];
+  while (suggested.length < count) {
+    const best = pick(able.filter((m) => !held(m)));
+    if (!best) break;
+    take(suggested, best);
+  }
+  const next = rest.length > MIN_POPULATION ? pick(able.filter((m) => !held(m))) : null;
+  const short = [true, false]
+    .filter((male) => able.some((m) => m.pet.male === male && held(m)))
+    .map((male) => (male ? Gender.MALE : Gender.FEMALE));
+  const after: Release[] = [];
+  for (let best = pick(able); best; best = pick(able)) take(after, best);
+  return { suggested, after, next, short };
+}
+
+/** Why an animal the plan does not count on can go. */
 function releaseOf(m: Member, stay: readonly Member[]): Release {
   const rest = stay.filter((o) => o.pet.id !== m.pet.id);
-  const lost = onlyIn(m, rest);
-  if (lost.length > 0) return { member: m, reason: 'room', by: [], lost };
+  const free = { member: m, lost: [], restarts: [], pair: null };
   const better = rest.find(
     (o) => o.pet.male === m.pet.male && m.pet.copies.every((c, i) => c !== null && copiesOf(o.pet, i) >= c),
   );
-  if (better) return { member: m, reason: 'superseded', by: [better], lost };
-  if (m.role === 'spare') return { member: m, reason: 'spare', by: [], lost };
-  if (m.news.length === 0) return { member: m, reason: 'nothing', by: [], lost };
-  // The best holder of each of its new genes.
-  const by = new Set(
-    m.news.map((i) => rest.filter((o) => holds(o, i)).reduce((a, b) => (recoveryCost(b) < recoveryCost(a) ? b : a))),
-  );
-  return { member: m, reason: 'covered', by: [...by], lost };
+  if (better) return { ...free, reason: 'superseded', by: [better] };
+  if (m.role === 'spare') return { ...free, reason: 'spare', by: [] };
+  if (m.news.length === 0) return { ...free, reason: 'nothing', by: [] };
+  return { ...free, reason: 'covered', by: bestHolders(m.news, rest) };
 }
 
 /** Genes an average foal of two animals breeds true for. */
@@ -735,13 +812,13 @@ export const fixedCount = (pet: GuidePet) => pet.copies.filter((c) => c === 2).l
 // --- A foal in hand ---
 
 export interface FoalAdvice {
-  /** The plan counts on it. Everything else is not worth a slot. */
+  /** The plan counts on it. Everything else is not worth its space. */
   keep: boolean;
   /** Why it can go, when it is not kept. */
   release: Release | null;
   /** Animals the plan stops counting on because of it. */
   unneeded: Release[];
-  /** When it makes no animal unnecessary: the one to release for its slot. */
+  /** When it makes no animal unnecessary: the cheapest one to release, with what that costs. */
   makeRoom: Release | null;
   /**
    * `replaces`: a better line animal. `ready`: it has a new gene and every kept
@@ -788,9 +865,13 @@ export function foalAdvice(
           after.uses.map((u) => u.member),
         )),
     unneeded,
-    makeRoom: use && unneeded.length === 0 ? (after.releases[0] ?? null) : null,
+    makeRoom: use && unneeded.length === 0 ? (cheapest(after, pet.id) ?? null) : null,
   };
 }
+
+/** The release that costs the target the least, other than of one animal. */
+export const cheapest = (guide: Guide, except?: number): Release | undefined =>
+  [...guide.releases, ...guide.costly].find((r) => r.member.pet.id !== except);
 
 function judge(
   genes: readonly GuideGene[],

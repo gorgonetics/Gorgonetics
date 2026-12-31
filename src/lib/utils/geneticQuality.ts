@@ -784,6 +784,12 @@ export interface CullStep {
 
 export interface SafeCullOrderOptions {
   /**
+   * What a release costs something this score does not measure, given the ids
+   * that stay. Compared in order, before the capability lost, ascending. All
+   * zeros is no cost. The service passes the cost to the active target genome.
+   */
+  costFirst?: (id: number, stay: readonly number[]) => readonly number[];
+  /**
    * Animals excluded from release outright, whatever they score. The
    * genetic measure has no view on why an animal is wanted — a mount is
    * kept for reasons no genome explains — so the exemption is declared, not
@@ -950,6 +956,8 @@ export function safeCullOrder(
   };
 
   const pick = (): CullStep | null => {
+    const first = new Map<number, readonly number[]>();
+    if (opts.costFirst) for (const id of remaining) if (!pinned.has(id)) first.set(id, opts.costFirst(id, remaining));
     const scored = scoreGroup(lociByPet, genes, remaining, { weight: opts.weight, sex: opts.sex });
     const held = heldGroups();
     let best: CullStep | null = null;
@@ -975,16 +983,19 @@ export function safeCullOrder(
       // deterministic rather than dependent on input order.
       const cmpPrimary = primary ? compareTiebreak(primary.get(step.id) ?? [], primary.get(best.id) ?? []) : 0;
       const cmpSecondary = secondary ? compareTiebreak(secondary.get(step.id) ?? [], secondary.get(best.id) ?? []) : 0;
+      const cmpFirst = compareTiebreak(first.get(step.id) ?? [], first.get(best.id) ?? []);
       const better =
-        key(step) !== key(best)
-          ? key(step) < key(best)
-          : cmpPrimary !== 0
-            ? cmpPrimary < 0
-            : step.liabilityRemoved !== best.liabilityRemoved
-              ? step.liabilityRemoved > best.liabilityRemoved
-              : cmpSecondary !== 0
-                ? cmpSecondary < 0
-                : step.id < best.id;
+        cmpFirst !== 0
+          ? cmpFirst < 0
+          : key(step) !== key(best)
+            ? key(step) < key(best)
+            : cmpPrimary !== 0
+              ? cmpPrimary < 0
+              : step.liabilityRemoved !== best.liabilityRemoved
+                ? step.liabilityRemoved > best.liabilityRemoved
+                : cmpSecondary !== 0
+                  ? cmpSecondary < 0
+                  : step.id < best.id;
       if (better) best = step;
     }
     return best;

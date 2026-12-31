@@ -1,11 +1,17 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import BreedingGuide from '#lib/components/breeding/BreedingGuide.svelte';
 import FreeSlotsDialog from '#lib/components/mypets/FreeSlotsDialog.svelte';
 import { closeDatabase, getDb, initDatabase } from '#lib/services/database.js';
 import * as geneService from '#lib/services/geneService.js';
 import { runMigrations } from '#lib/services/migrationService.js';
 import * as petService from '#lib/services/petService.js';
-import { Gender, type Pet } from '#lib/types/index.js';
+import { getDefaultSettings } from '#lib/services/settingsService.js';
+import { attributeMagnitudesFor } from '#lib/services/studyService.js';
+import { createTargetGenome, setActiveTargetGenome } from '#lib/services/targetGenomeService.js';
+import { pets as petStore } from '#lib/stores/pets.js';
+import { settings } from '#lib/stores/settings.js';
+import { Gender, GeneType, type Pet } from '#lib/types/index.js';
 
 /**
  * The free-up-slots dialog.
@@ -68,7 +74,11 @@ beforeEach(async () => {
   geneService.clearGeneEffectsCache();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  settings.set(getDefaultSettings());
+  petStore.set([]);
+});
 
 const noop = async () => {};
 const items = (c: HTMLElement) =>
@@ -432,5 +442,169 @@ describe('hidden genes', () => {
     });
     await waitFor(() => expect(items(container).length).toBe(2));
     expect(confirm(container).disabled).toBe(true);
+  });
+});
+
+describe('with an active target genome', () => {
+  /** A gene without an attribute effect, so that the Quality score sees nothing in its only holder. */
+  async function stableWithDonor(): Promise<Pet[]> {
+    await seedGenes();
+    await geneService.upsertGene('beewasp', '01', '01A2', { effectDominant: 'None', effectRecessive: 'None' });
+    geneService.clearGeneEffectsCache('beewasp');
+    // The first of the equal animals is the first to be suggested.
+    const donor = await upload('Donor', Gender.MALE, 'DRD');
+    return [donor, ...(await stable())];
+  }
+  const aim = async (active: boolean) => {
+    const id = await createTargetGenome({
+      species: 'beewasp',
+      name: 'Base',
+      genes: new Map([
+        ['01A1', 'R'],
+        ['01A2', 'R'],
+      ]),
+    });
+    if (active) await setActiveTargetGenome(id);
+  };
+  const open = async (pets: Pet[], count = 6) => {
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    await fireEvent.input(container.querySelector('[data-testid="free-slots-count"]') as HTMLElement, {
+      target: { value: String(count) },
+    });
+    await waitFor(() => expect(items(container).length).toBeGreaterThan(0));
+    const read = (id: string) =>
+      container.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+    return { listed: items(container) as string[], read, container };
+  };
+
+  it('puts the only holder of a target gene last, and never the main line', async () => {
+    const pets = await stableWithDonor();
+    await aim(true);
+    const few = await open(pets, 2);
+    expect(few.listed).toHaveLength(2);
+    expect(few.listed.join(' ')).not.toContain('Donor');
+    expect(few.read('free-slots-target-verdict')).toContain('all 2 cost nothing');
+    const kept = few.container.querySelector('[data-testid="free-slots-target"]');
+    expect(kept?.querySelector('summary')?.textContent).toMatch(
+      /never suggested because of your\s+active target "Base"/,
+    );
+    const labels = [...(kept?.querySelectorAll('li') ?? [])].map((li) => li.textContent?.trim());
+    expect(labels).toContainEqual(expect.stringMatching(/^Founder\s+Main line$/));
+    expect(labels.join()).not.toContain('Donor');
+  });
+
+  it('suggests as many as asked, and says what the target loses', async () => {
+    const [donor, founder, ...rest] = await stableWithDonor();
+    await aim(true);
+    // Only one animal can go at no cost, so the second one has to be the donor.
+    const starred = [rest[0], rest[1]].map((p) => ({ ...p, starred: true }));
+    const { listed, read } = await open([donor, founder, ...starred, rest[2]], 2);
+    expect(listed).toEqual([expect.stringMatching(/^1 Dup3 free$/), expect.stringContaining('2 Donor')]);
+    expect(listed[1]).toContain('loses 1 target gene');
+    expect(listed[1]).toContain('breaks a pair');
+    expect(read('free-slots-target-verdict')).toContain('1 of these 2 costs nothing');
+    expect(read('free-slots-target-verdict')).toContain('Releasing all of them loses 1 target gene');
+  });
+
+  it('starts at the releases that the pairs to breed now need, once the stable size is set', async () => {
+    const pets = await stableWithDonor();
+    await aim(true);
+    petStore.set(pets);
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length + 6 });
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    const at = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+    const count = at('free-slots-count') as HTMLInputElement;
+    await waitFor(() => expect(at('free-slots-need')?.textContent).toContain('no release is needed'));
+    expect(count.value).toBe('0');
+    expect(at('free-slots-enough')).toBeTruthy();
+    expect((at('free-slots-confirm') as HTMLButtonElement).disabled).toBe(true);
+    // A full stable: one release for each pair.
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length });
+    await waitFor(() => expect(Number(count.value)).toBeGreaterThan(0));
+    await waitFor(() => expect(items(container)).toHaveLength(Number(count.value)));
+    expect(at('free-slots-need')?.textContent).toContain(`${count.value} pet`);
+    // The number stays the player's.
+    await fireEvent.input(count, { target: { value: '2' } });
+    await waitFor(() => expect(items(container)).toHaveLength(2));
+    expect(count.value).toBe('2');
+  });
+
+  it('starts at six as before without a stable size, and without a target', async () => {
+    const pets = await stableWithDonor();
+    petStore.set(pets);
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length + 6 });
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    const value = () => (container.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement).value;
+    await waitFor(() => expect(items(container).length).toBeGreaterThan(0));
+    expect(value()).toBe('6');
+    // Too many pets is a warning with or without a target.
+    expect(container.querySelector('[data-testid="stable-over"]')).toBeNull();
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length - 1 });
+    await waitFor(() =>
+      expect(container.querySelector('[data-testid="stable-over"]')?.textContent).toContain('1 too many'),
+    );
+    cleanup();
+    settings.set(getDefaultSettings());
+    await aim(true);
+    const { container: second } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    await waitFor(() =>
+      expect(second.querySelector('[data-testid="stable-space"]')?.textContent).toContain('Set your'),
+    );
+    expect((second.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement).value).toBe('6');
+  });
+
+  it('names the same pets in the same order as Next steps, for any number of spaces', async () => {
+    // Most of these are equal, so every tie-break counts. The starred one is in neither list.
+    const pets = (await stableWithDonor()).map((p) => (p.name === 'Dup2' ? { ...p, starred: true } : p));
+    pets.push(await upload('Extra', Gender.FEMALE, 'xDD'), await upload('Carrier', Gender.FEMALE, 'xxD'));
+    await aim(true);
+    const genes = await geneService.getParsedGenesCached('beewasp');
+    const { container: next } = render(BreedingGuide, {
+      species: 'beewasp',
+      targetName: 'Base',
+      genes,
+      scope: ['01A1', '01A2'],
+      targets: new Map([
+        ['01A1', GeneType.RECESSIVE],
+        ['01A2', GeneType.RECESSIVE],
+      ]),
+      magnitudes: await attributeMagnitudesFor('beewasp'),
+      sizesLoading: false,
+      // Another order of the same pets must not matter.
+      pets: [...pets].reverse(),
+    } as never);
+    const spaces = await waitFor(() => {
+      const input = next.querySelector('[data-testid="guide-spaces"]');
+      expect(input).toBeTruthy();
+      return input as HTMLInputElement;
+    });
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    const count = container.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement;
+    const seen = new Set<string>();
+    for (let n = 1; n <= pets.length; n++) {
+      await fireEvent.change(spaces, { target: { value: String(n) } });
+      await fireEvent.input(count, { target: { value: String(n) } });
+      await waitFor(() => {
+        const inDialog = [...container.querySelectorAll('[data-testid="free-slots-list"] .who')].map(
+          (e) => e.textContent,
+        );
+        const inSteps = [...next.querySelectorAll('[data-testid="guide-release"] tbody tr')].map(
+          (tr) => tr.children[1].textContent,
+        );
+        expect(inDialog.length).toBeGreaterThan(0);
+        expect(inDialog).toEqual(inSteps);
+        seen.add(inDialog.join());
+      });
+    }
+    expect(seen.size).toBeGreaterThan(3);
+    expect([...seen].join()).not.toContain('Dup2');
+  });
+
+  it('is as before when the target is not active', async () => {
+    const pets = await stableWithDonor();
+    await aim(false);
+    const { listed, read } = await open(pets, 1);
+    expect(listed.join(' ')).toContain('Donor');
+    expect([read('free-slots-target'), read('free-slots-target-verdict')]).toEqual([null, null]);
   });
 });
