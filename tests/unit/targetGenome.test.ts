@@ -95,19 +95,33 @@ describe('bestTarget', () => {
     expect(betterVersion(trade, '01A1', sizes({ '01A1:dominant': 3, '01A1:recessive': 5 }))).toBe('R');
   });
 
-  it('finds 178 useful generic horse genes in the bundled tables', () => {
-    const dir = resolve('assets/horse');
+  /** A species' genes as the app ships them. */
+  function bundled(species: string): Record<string, ParsedGeneRecord> {
+    const dir = resolve('assets', species);
     const table: Record<string, ParsedGeneRecord> = {};
     for (const file of readdirSync(dir)) {
       for (const g of JSON.parse(readFileSync(resolve(dir, file), 'utf-8'))) {
         table[g.gene] = gene(g.effectDominant, g.effectRecessive, g.breed);
       }
     }
+    return table;
+  }
+
+  it('finds 178 useful generic horse genes in the bundled tables', () => {
+    const table = bundled('horse');
     expect(genesInScope(table)).toHaveLength(256);
     const values = [...bestTarget(table).values()];
     expect(values.filter((v) => v === 'R')).toHaveLength(127);
     expect(values.filter((v) => v === 'D')).toHaveLength(51);
     expect(genesInScope(table, 'Kurbone')).toHaveLength(256 + 132);
+  });
+
+  it('finds 141 useful beewasp genes in the bundled tables, all recessive', () => {
+    const table = bundled('beewasp');
+    expect(genesInScope(table)).toHaveLength(238);
+    const best = bestTarget(table);
+    expect(best.size).toBe(141);
+    expect(new Set(best.values())).toEqual(new Set(['R']));
   });
 });
 

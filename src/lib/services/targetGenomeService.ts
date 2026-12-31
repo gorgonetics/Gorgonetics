@@ -110,12 +110,24 @@ export async function createTargetGenome(input: {
   return result.lastInsertId;
 }
 
-/** Replace a target's genes. False when there is no such target. */
-export async function updateTargetGenes(id: number, genes: Targets): Promise<boolean> {
-  const result = await getDb().execute(
-    'UPDATE target_genomes SET genes = $genes, updated_at = $updated_at WHERE id = $id',
-    { genes: encodeTargets(genes), updated_at: now(), id },
-  );
+/**
+ * Replace a target's genes, and its breed when one is given (null for generic
+ * genes only). One statement, so a scope change cannot be saved in half.
+ * False when there is no such target.
+ */
+export async function updateTargetGenes(id: number, genes: Targets, breed?: string | null): Promise<boolean> {
+  const encoded = encodeTargets(genes);
+  const result =
+    breed === undefined
+      ? await getDb().execute('UPDATE target_genomes SET genes = $genes, updated_at = $updated_at WHERE id = $id', {
+          genes: encoded,
+          updated_at: now(),
+          id,
+        })
+      : await getDb().execute(
+          'UPDATE target_genomes SET genes = $genes, breed = $breed, updated_at = $updated_at WHERE id = $id',
+          { genes: encoded, breed: breed || null, updated_at: now(), id },
+        );
   return result.rowsAffected > 0;
 }
 

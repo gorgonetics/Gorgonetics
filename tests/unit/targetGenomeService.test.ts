@@ -72,6 +72,15 @@ describe('targetGenomeService', () => {
     expect(await updateTargetGenes(id, new Map())).toBe(false);
   });
 
+  it('changes the breed with the genes, and keeps it when none is given', async () => {
+    const id = await createTargetGenome({ species: 'horse', name: 'A' });
+    await updateTargetGenes(id, new Map([['13A1', 'R']]), 'Kurbone');
+    await updateTargetGenes(id, new Map([['13A1', 'D']]));
+    expect(await getTargetGenome(id)).toMatchObject({ breed: 'Kurbone', genes: new Map([['13A1', 'D']]) });
+    await updateTargetGenes(id, new Map(), null);
+    expect((await getTargetGenome(id))?.breed).toBeNull();
+  });
+
   it('refuses mixed and unknown genes, an empty name and an unknown species', async () => {
     const id = await createTargetGenome({ species: 'horse', name: 'A', genes: new Map([['01A1', 'R']]) });
     for (const bad of ['x', '?']) {

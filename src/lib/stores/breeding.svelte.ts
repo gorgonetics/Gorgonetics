@@ -48,6 +48,8 @@ export const breedingView = $state({
    * parent-name excursion to My Pets and back).
    */
   species: '' as string,
+  /** Rank pairs, or edit the target genome they are bred towards (#674). */
+  mode: 'pairs' as 'pairs' | 'target',
   /** Player-selected offspring breed (horse-only; '' = no filter / mixed). */
   offspringBreed: '' as string,
   /**
