@@ -15,9 +15,13 @@ import QualityGeneList from '#lib/components/gene/QualityGeneList.svelte';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import PetActions from '#lib/components/shared/PetActions.svelte';
 import StatusBanner from '#lib/components/shared/StatusBanner.svelte';
+import { normalizeSpecies } from '#lib/services/configService.js';
 import { populationForTier, type RarityTier } from '#lib/services/frequencyService.js';
-import { pets as allPets } from '#lib/stores/pets.js';
+import { targetDraftFromPet } from '#lib/services/petTargetService.js';
+import { showTargetEditor } from '#lib/stores/breeding.svelte.js';
+import { pets as allPets, appState } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
+import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import type { DialogResult, Pet } from '#lib/types/index.js';
 import { HORSE_BREEDS } from '#lib/types/index.js';
 import { appearanceSpecies } from '#lib/utils/appearanceCapture.js';
@@ -96,7 +100,7 @@ const stats = $derived(statsOpen ? (geneVisualizerRef?.getStatsData() ?? null) :
 let breedFilter = $state('');
 let autoBreed = $state(false);
 let showShare = $state(false);
-let shareStatus = $state<DialogResult | null>(null);
+let notification = $state<DialogResult | null>(null);
 
 // --- Rarity lens ------------------------------------------------------------
 // Defaults to the widest local baseline: more evidence per locus, and `stabled`
@@ -107,7 +111,41 @@ let rarityPopulation = $state<RarityTier>('all');
 const population = $derived(populationForTier(rarityPopulation, $allPets));
 
 function handleShareResult(result: DialogResult): void {
-  shareStatus = result;
+  notification = result;
+}
+
+// --- Use as target ----------------------------------------------------------
+let makingTarget = $state(false);
+let destroyed = false;
+
+/** Save this genome as a new target and open it in the editor. The other targets stay as they are. */
+async function useAsTarget(): Promise<void> {
+  if (!pet || makingTarget) return;
+  const source = pet;
+  const species = normalizeSpecies(source.species);
+  const left = () => destroyed || pet?.id !== source.id;
+  makingTarget = true;
+  notification = null;
+  try {
+    const draft = await targetDraftFromPet(source);
+    if (left()) return;
+    if (!draft) {
+      notification = { type: 'error', message: 'This genome shows no gene to use as a target.' };
+      return;
+    }
+    await targetEditor.load(species);
+    if (left()) return;
+    const id = await targetEditor.create({ name: source.name || 'Pet', ...draft });
+    if (id === undefined) throw new Error('The target was not created');
+    if (left()) return;
+    showTargetEditor(species);
+    appState.switchTab('breed');
+  } catch (err) {
+    console.error('Could not use the genome as a target:', err);
+    notification = { type: 'error', message: 'Could not create a target from this pet.' };
+  } finally {
+    makingTarget = false;
+  }
 }
 
 const isHorse = $derived(pet?.species?.toLowerCase() === 'horse');
@@ -211,6 +249,7 @@ function startResize(e: MouseEvent): void {
 }
 
 onDestroy(() => {
+  destroyed = true;
   if (cleanupResize) cleanupResize();
 });
 </script>
@@ -361,6 +400,15 @@ onDestroy(() => {
             </div>
             {#if inStable && pet}
                 <div class="seg header-actions">
+                    <button
+                        class="seg-btn"
+                        data-testid="use-as-target-btn"
+                        title="Create a new target genome from this pet and open it in the Target editor. Your other targets stay as they are."
+                        disabled={makingTarget}
+                        onclick={useAsTarget}
+                    >
+                        Use as target
+                    </button>
                     {#if !pet.wild}
                         <button
                             class="seg-btn"
@@ -390,13 +438,13 @@ onDestroy(() => {
         />
     {/if}
 
-    {#if shareStatus}
+    {#if notification}
         <StatusBanner
-            type={shareStatus.type}
-            message={shareStatus.message}
+            type={notification.type}
+            message={notification.message}
             toast
             autoDismissMs={5000}
-            onDismiss={() => { shareStatus = null; }}
+            onDismiss={() => { notification = null; }}
         />
     {/if}
 

@@ -106,6 +106,18 @@ export const breedingView = $state({
   scrollLeft: 0,
 });
 
+/** Show the target editor of a species the next time the Breed tab opens. */
+export function showTargetEditor(species: string): void {
+  if (breedingView.species !== species) {
+    breedingView.species = species;
+    breedingView.offspringBreed = '';
+    breedingView.scrollTop = 0;
+    breedingView.scrollLeft = 0;
+  }
+  breedingView.mode = 'target';
+  breedingView.targetView = 'edit';
+}
+
 /**
  * What the player set for the guide towards a target. `room` is the stable
  * slots for the target; the size of the stable is not known, so without them

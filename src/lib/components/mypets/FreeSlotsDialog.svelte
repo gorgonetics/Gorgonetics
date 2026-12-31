@@ -18,6 +18,9 @@
  *    ranks low but never prices as free. The control below sets a focus, not
  *    a filter, and the copy has to keep saying so.
  *
+ * An active target genome (#674) keeps the animals that its plan uses out of
+ * the walk, as if they were starred. The scores and the order do not change.
+ *
  * And three things the score cannot see, which the dialog adds around it
  * (design doc §4c): enough of each sex for the pairs the slots are for, the
  * stable's best animal by phenotype, and — as a mode the player picks — the
@@ -30,9 +33,13 @@
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
 import { type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
+import { canLeavePlan, loadTargetRoles, type TargetRole } from '#lib/services/petTargetService.js';
 import { mutations } from '#lib/stores/appearance.js';
+import { breedingView, guideOptions } from '#lib/stores/breeding.svelte.js';
 import { settings } from '#lib/stores/settings.js';
+import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import { Gender, type Pet } from '#lib/types/index.js';
+import { ROLE_NAME } from '#lib/utils/breedingGuide.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
 import { MIN_POPULATION, parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { hiddenGeneCount, petsWithHiddenGenes } from '#lib/utils/hiddenGenes.js';
@@ -82,6 +89,9 @@ const breedLockWeight = $derived(parseBreedLockWeight($settings['quality.breedLo
  */
 const breeds = $derived(species === 'horse' ? BREEDS_BY_SPECIES[species] : undefined);
 let plan = $state<SafeCullSet | null>(null);
+/** What the species' active target says about the stable; null without one. */
+let aim = $state.raw<{ name: string; roles: Map<number, TargetRole> } | null>(null);
+const targetSlots = $derived((($settings['target.stableSlots'] ?? {}) as Record<string, number | undefined>)[species]);
 let loading = $state(true);
 let failed = $state(false);
 let releasing = $state(false);
@@ -108,9 +118,18 @@ $effect(() => {
   // loading message. It was computed for different settings, and the footer
   // button reads its list — so keeping it lets a click release the old set.
   plan = null;
-  safeCullSet({ species, pets, slots: target, protectBest, mode, focusBreed, breedLockWeight })
-    .then((r) => {
-      if (live) plan = r;
+  const request = { species, pets, slots: target, protectBest, mode, focusBreed, breedLockWeight };
+  const options = guideOptions(species, pets, targetSlots);
+  targetEditor
+    .settled()
+    .then(() => loadTargetRoles(species, pets, options))
+    .then(async (found) => {
+      // Without the target's plan nothing is suggested: the list could name an animal it needs.
+      const kept = [...(found?.roles ?? [])].filter(([, role]) => !canLeavePlan(role)).map(([id]) => id);
+      const result = await safeCullSet({ ...request, pinned: kept });
+      if (!live) return;
+      aim = found;
+      plan = result;
     })
     .catch(() => {
       if (live) failed = true;
@@ -124,6 +143,20 @@ $effect(() => {
 });
 
 const releases = $derived(plan?.releases ?? []);
+const starred = $derived((plan?.pinned ?? []).filter((p) => p.starred));
+/** The animals kept for the target. One that is only starred has its own line. */
+const keptForTarget = $derived(
+  (plan?.pinned ?? []).flatMap((pet) => {
+    const role = aim?.roles.get(pet.id);
+    if (!role || canLeavePlan(role) || (role.place === 'out' && pet.starred)) return [];
+    return [{ pet, label: keptLabel(pet, role) }];
+  }),
+);
+function keptLabel(pet: Pet, role: TargetRole): string {
+  if (role.place === 'better') return 'Better than your line';
+  if (role.place === 'used') return ROLE_NAME[role.role];
+  return breedingView.benchedIds.has(pet.id) ? 'Benched' : 'Hidden genes';
+}
 
 /**
  * Hidden genes score as carrying nothing, which cuts both ways here: an animal
@@ -275,6 +308,25 @@ async function release() {
         </div>
       {/if}
 
+      {#if keptForTarget.length > 0 && !loading}
+        <details class="kept-target" data-testid="free-slots-target">
+          <summary>
+            {keptForTarget.length} {keptForTarget.length === 1 ? 'animal is' : 'animals are'} protected for your active target
+            "{aim?.name}"
+          </summary>
+          <ul>
+            {#each keptForTarget as { pet, label } (pet.id)}
+              <li><span class="who">{pet.name || 'Unnamed'}</span> <span class="tag">{label}</span></li>
+            {/each}
+          </ul>
+          {#if targetSlots === undefined}
+            <p class="msg subtle">
+              The target has no limit on its stable slots. To protect fewer, set one in Breed, Target, Next steps.
+            </p>
+          {/if}
+        </details>
+      {/if}
+
       {#if failed}
         <p class="msg error" data-testid="free-slots-error">
           Couldn't work out a release order. Close and try again.
@@ -287,7 +339,7 @@ async function release() {
              holds — never that the genetics forbid it. Say which. -->
         <p class="msg" data-testid="free-slots-none">
           {#if plan && keptOut >= pets.length}
-            Every stabled animal is starred, protected as your best, or has no genome to score, so nothing can be suggested.
+            Every stabled animal is starred, {keptForTarget.length > 0 ? 'kept for your target, ' : ''}protected as your best, or has no genome to score, so nothing can be suggested.
           {:else if plan && plan.atFloor.length > 0}
             Releasing any more {heldSexes} would leave too few to breed the pairs these slots are for.
           {:else}
@@ -361,6 +413,16 @@ async function release() {
                     ⚠ {hiddenOf(r.pet)} hidden
                   </span>
                 {/if}
+                {#if (aim?.roles.get(r.pet.id)?.lost.length ?? 0) > 0}
+                  {@const lost = aim?.roles.get(r.pet.id)?.lost ?? []}
+                  <span
+                    class="tag cost"
+                    data-testid="free-slots-target-lost"
+                    title={`The slots you set for ${aim?.name} do not hold this animal, and no animal the plan keeps has these target genes: ${lost.join(', ')}`}
+                  >
+                    loses {lost.length} target {lost.length === 1 ? 'gene' : 'genes'}
+                  </span>
+                {/if}
                 {#if r.liabilityRemoved > 0}
                   <span class="tag good" title="Negative-allele capability that leaves with it, in the same slot-units: 0.5 is the only carrier of a negative, 1 the only animal that breeds it true">
                     clears {fmt(r.liabilityRemoved)}
@@ -387,7 +449,7 @@ async function release() {
             {#if plan && plan.atFloor.length > 0}
               Releasing more would leave too few {heldSexes} to breed the pairs these slots are for.
             {:else if plan && keptOut > 0}
-              Starred, protected and unscored animals are excluded, which leaves too few to reach {target}.
+              Starred, {keptForTarget.length > 0 ? 'target, ' : ''}protected and unscored animals are excluded, which leaves too few to reach {target}.
             {:else}
               The rest of the stable is at the minimum needed to keep the score meaningful.
             {/if}
@@ -413,9 +475,9 @@ async function release() {
           </p>
         {/if}
 
-        {#if plan && plan.pinned.length > 0}
+        {#if starred.length > 0}
           <p class="msg subtle" data-testid="free-slots-pinned">
-            Kept regardless: {names(plan.pinned)} — starred pets are never suggested.
+            Kept regardless: {names(starred)} — starred pets are never suggested.
           </p>
         {:else}
           <p class="msg subtle" data-testid="free-slots-nopins">
@@ -501,6 +563,10 @@ async function release() {
   .tag.generic { color: var(--accent-text, var(--accent)); }
   .focus-row { align-items: flex-start; }
   .focus-note { flex: 1 1 220px; min-width: 0; font-size: 11px; color: var(--text-muted); line-height: 1.4; white-space: normal; }
+  .kept-target { margin-bottom: var(--space-md); font-size: 13px; color: var(--text-secondary); }
+  .kept-target summary { cursor: pointer; }
+  .kept-target ul { list-style: none; margin: var(--space-xs) 0 0; padding: 0; }
+  .kept-target li { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-3xs) 0; }
   .foot-note { flex: 1; font-size: 11px; color: var(--text-muted); }
   .foot-note.error { color: var(--danger-text, var(--text-primary)); font-weight: 600; }
 </style>

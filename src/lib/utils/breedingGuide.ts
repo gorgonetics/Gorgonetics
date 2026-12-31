@@ -188,6 +188,17 @@ export type Role =
   /** Has no gene the line lacks. */
   | 'none';
 
+/** Every role with its name, the most useful first. */
+export const ROLES: readonly (readonly [Role, string])[] = [
+  ['line', 'Main line'],
+  ['spare', 'Spare for the line'],
+  ['ready', 'Ready to fix'],
+  ['carrier', 'Carrier, recovering'],
+  ['donor', 'Donor'],
+  ['none', 'Nothing new'],
+];
+export const ROLE_NAME = Object.fromEntries(ROLES) as Record<Role, string>;
+
 export interface Member {
   pet: GuidePet;
   role: Role;
@@ -705,6 +716,24 @@ export function buildGuide(genes: readonly GuideGene[], pets: readonly GuidePet[
       return { gene: index, donor: m, frees: least ? releaseOf(least.member, stay) : null };
     }),
   };
+}
+
+/**
+ * Where an animal stands in the plan. `used`: the plan counts on it. `go`: it
+ * can be released and no new gene goes with it. `no-room`: the plan would use
+ * it, but the slots do not hold it. `better`: it would do better in the line
+ * than the animal there now. `out`: it is benched or pinned, or it hides a
+ * gene that decides.
+ */
+export type PlanPlace = 'used' | 'go' | 'no-room' | 'better' | 'out';
+
+/** The place in the plan of every animal of a guide, by id. */
+export function planPlaces(guide: Guide): Map<number, PlanPlace> {
+  const places = new Map<number, PlanPlace>(guide.members.map((m) => [m.pet.id, 'out']));
+  for (const u of guide.upgrades) places.set(u.member.pet.id, 'better');
+  for (const r of guide.releases) places.set(r.member.pet.id, r.lost.length > 0 ? 'no-room' : 'go');
+  for (const u of guide.uses) places.set(u.member.pet.id, 'used');
+  return places;
 }
 
 /** Why an animal can go, given those that stay. */

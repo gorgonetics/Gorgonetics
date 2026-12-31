@@ -5,6 +5,7 @@ import { closeDatabase, getDb, initDatabase } from '#lib/services/database.js';
 import * as geneService from '#lib/services/geneService.js';
 import { runMigrations } from '#lib/services/migrationService.js';
 import * as petService from '#lib/services/petService.js';
+import { createTargetGenome, setActiveTargetGenome } from '#lib/services/targetGenomeService.js';
 import { Gender, type Pet } from '#lib/types/index.js';
 
 /**
@@ -432,5 +433,53 @@ describe('hidden genes', () => {
     });
     await waitFor(() => expect(items(container).length).toBe(2));
     expect(confirm(container).disabled).toBe(true);
+  });
+});
+
+describe('with an active target genome', () => {
+  /** A gene without an attribute effect, so that the Quality score sees nothing in its only holder. */
+  async function stableWithDonor(): Promise<Pet[]> {
+    await seedGenes();
+    await geneService.upsertGene('beewasp', '01', '01A2', { effectDominant: 'None', effectRecessive: 'None' });
+    geneService.clearGeneEffectsCache('beewasp');
+    // The first of the equal animals is the first to be suggested.
+    const donor = await upload('Donor', Gender.MALE, 'DRD');
+    return [donor, ...(await stable())];
+  }
+  const aim = async (active: boolean) => {
+    const id = await createTargetGenome({
+      species: 'beewasp',
+      name: 'Base',
+      genes: new Map([
+        ['01A1', 'R'],
+        ['01A2', 'R'],
+      ]),
+    });
+    if (active) await setActiveTargetGenome(id);
+  };
+  const open = async (pets: Pet[]) => {
+    const { container } = render(FreeSlotsDialog, { species: 'beewasp', pets, onRelease: noop, onClose: noop });
+    await waitFor(() => expect(items(container).length).toBeGreaterThan(0));
+    return { listed: items(container).join(' '), kept: container.querySelector('[data-testid="free-slots-target"]') };
+  };
+
+  it('keeps the only holder of a target gene, and says what it is for', async () => {
+    const pets = await stableWithDonor();
+    await aim(true);
+    const { listed, kept } = await open(pets);
+    expect(listed).not.toContain('Donor');
+    expect(listed).toContain('Dup');
+    expect(kept?.querySelector('summary')?.textContent).toMatch(/protected for your active target\s+"Base"/);
+    const labels = [...(kept?.querySelectorAll('li') ?? [])].map((li) => li.textContent?.trim());
+    expect(labels).toContainEqual(expect.stringMatching(/^Donor\s+Donor$/));
+    expect(labels).toContainEqual(expect.stringMatching(/^Founder\s+Main line$/));
+  });
+
+  it('is as before when the target is not active', async () => {
+    const pets = await stableWithDonor();
+    await aim(false);
+    const { listed, kept } = await open(pets);
+    expect(listed).toContain('Donor');
+    expect(kept).toBeNull();
   });
 });

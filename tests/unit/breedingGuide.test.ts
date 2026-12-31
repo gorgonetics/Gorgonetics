@@ -10,6 +10,7 @@ import {
   guideGenes,
   guidePet,
   pickLine,
+  planPlaces,
 } from '#lib/utils/breedingGuide.js';
 
 // Four genes on chromosome 1 and three on chromosome 2, the last ones worth more.
@@ -34,6 +35,26 @@ describe('guideGenes', () => {
     expect(genes[0].worth).toBeGreaterThan(0);
     expect(guidePet(1, true, new Map([['01A1', GeneType.MIXED]]), genes).copies).toEqual([1]);
     expect(guidePet(1, true, new Map(), genes).copies).toEqual([null]);
+  });
+});
+
+describe('planPlaces', () => {
+  it('gives every animal the place that the plan and the releases say', () => {
+    const donor = pet(3, 'f', '0000100');
+    const plain = pet(4, 'm', '0000000');
+    const foggy = pet(5, 'm', '000000?');
+    const pets = [SIRE, DAM, donor, plain, foggy];
+    expect([...planPlaces(guide(pets))]).toEqual([
+      [1, 'used'],
+      [2, 'used'],
+      [3, 'used'],
+      [4, 'go'],
+      [5, 'out'],
+    ]);
+    expect(planPlaces(guide(pets, { room: 2 })).get(3)).toBe('no-room');
+    // A better male than the one the player picked.
+    const better = pet(6, 'm', '2222200');
+    expect(planPlaces(guide([SIRE, DAM, better], { picked: { sire: 1, dam: 2 } })).get(6)).not.toBe('go');
   });
 });
 

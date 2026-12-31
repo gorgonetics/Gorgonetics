@@ -26,8 +26,10 @@ import {
   MAX_PARALLEL_PAIRS,
   type Member,
   type Phase,
+  planPlaces,
   type Release,
-  type Role,
+  ROLE_NAME,
+  ROLES,
   recoveryCost,
   weighStable,
 } from '#lib/utils/breedingGuide.js';
@@ -124,15 +126,6 @@ const busyInPlan = $derived(guide.uses.some((u) => breedingView.benchedIds.has(u
 const full = $derived(guide.members.filter((m) => m.role === 'line' || m.role === 'spare'));
 const inOthers = $derived(guide.news.length);
 
-const ROLES: [Role, string][] = [
-  ['line', 'Main line'],
-  ['spare', 'Spare for the line'],
-  ['ready', 'Ready to fix'],
-  ['carrier', 'Carrier, recovering'],
-  ['donor', 'Donor'],
-  ['none', 'Nothing new'],
-];
-const ROLE_NAME = Object.fromEntries(ROLES) as Record<Role, string>;
 const overview = $derived(
   [...guide.members].sort(
     (a, b) =>
@@ -141,18 +134,13 @@ const overview = $derived(
   ),
 );
 
-const usedIds = $derived(new Set(guide.uses.map((u) => u.member.pet.id)));
 const releaseIds = $derived(new Set(guide.releases.map((r) => r.member.pet.id)));
-const planOf = (m: Member) =>
-  usedIds.has(m.pet.id)
-    ? 'Yes'
-    : costly.some((r) => r.member === m)
-      ? 'No room'
-      : releaseIds.has(m.pet.id)
-        ? 'No, can go'
-        : guide.upgrades.some((u) => u.member === m)
-          ? 'Better than your line'
-          : benchedOrStarred(m.pet.id);
+const places = $derived(planPlaces(guide));
+const PLACE_TEXT = { used: 'Yes', 'no-room': 'No room', go: 'No, can go', better: 'Better than your line' };
+function planOf(m: Member): string {
+  const place = places.get(m.pet.id) ?? 'out';
+  return place === 'out' ? benchedOrStarred(m.pet.id) : PLACE_TEXT[place];
+}
 function benchedOrStarred(petId: number): string {
   if (breedingView.benchedIds.has(petId)) return 'No, benched';
   return petById.get(petId)?.starred ? 'No, starred' : 'Not known: hidden genes';
