@@ -50,6 +50,14 @@ export const breedingView = $state({
   species: '' as string,
   /** Rank pairs, or edit the target genome they are bred towards (#674). */
   mode: 'pairs' as 'pairs' | 'target',
+  /** In target mode: edit the target, or see what to breed next to get closer to it. */
+  targetView: 'edit' as 'edit' | 'progress',
+  /** Pairs the player breeds at the same time, for the guide towards a target. */
+  parallelPairs: 6,
+  /** Line animals the player picked over the suggested ones, by species. */
+  guideLine: {} as Record<string, { sire?: number; dam?: number } | undefined>,
+  /** Genes the player wants to bring in first, by species. */
+  guideFirst: {} as Record<string, string[] | undefined>,
   /** Player-selected offspring breed (horse-only; '' = no filter / mixed). */
   offspringBreed: '' as string,
   /**

@@ -226,3 +226,81 @@ test.describe('Target genome editor', () => {
     });
   }
 });
+
+test.describe('Next steps', () => {
+  const cells = (page: Page, change: string) => page.locator(`[data-testid="progress-grid"] [data-change="${change}"]`);
+
+  test('says what to breed next and shows a pair in detail', async ({ page }) => {
+    await openTargets(page);
+    await createTarget(page);
+    await page.locator('[data-view="progress"]').click();
+    await expect(page.getByTestId('breeding-guide')).toContainText('This target has no genes yet');
+
+    await page.locator('[data-view="edit"]').click();
+    await page.getByTestId('target-start').selectOption('best');
+    await page.locator('[data-view="progress"]').click();
+
+    // Kept, open, in other pets, in none and hidden add up to the whole target.
+    const standing = page.getByTestId('guide-standing');
+    const numbers = await standing.locator('li strong').allInnerTexts();
+    expect(numbers.reduce((sum, n) => sum + Number(n), 0)).toBe(178);
+
+    const pair = page.getByTestId('guide-pair');
+    await expect(pair).toHaveCount(1);
+    await expect(pair).toContainText('Sample Horse × Roach');
+    await expect(page.getByTestId('guide-pets').locator('tbody tr')).toHaveCount(2);
+    await expect(page.getByTestId('guide-missing')).toContainText('Not in your stable');
+
+    // Every pet is in the plan, and the slots are the player's to set.
+    await expect(page.getByTestId('guide-room')).toContainText('The plan uses 2 of your 2 stabled pets');
+    await expect(page.getByTestId('guide-release')).toContainText('Can be released: 0 pets');
+    await expect(page.getByTestId('guide-place')).toBeVisible();
+    await page.getByTestId('guide-slots').fill('9');
+    await page.getByTestId('guide-slots').blur();
+    await expect(page.getByTestId('guide-slots')).toHaveValue('9');
+
+    await page.getByTestId('guide-check-pick').selectOption('Roach');
+    await expect(page.getByTestId('guide-check-result')).toContainText('Keep');
+
+    await pair.getByRole('button', { name: 'See every gene of this pair' }).click();
+    // The lists hold the genes the grid marks, and change with the parent compared.
+    for (const side of ['sire', 'dam']) {
+      await page.locator(`[data-side="${side}"]`).click();
+      const marked = await cells(page, 'gain').count();
+      await expect(page.getByTestId('progress-gain').locator('h3')).toContainText(`can gain: ${marked} gene`);
+      const risked = await cells(page, 'lose').count();
+      await expect(page.getByTestId('progress-lose').locator('h3')).toContainText(`can lose: ${risked} gene`);
+    }
+    await cells(page, 'gain').first().click();
+    await expect(page.getByTestId('progress-gene')).toContainText('A foal of this pair');
+    await expect(page.getByTestId('progress-attributes').locator('tbody tr')).toHaveCount(7);
+    await page.getByTestId('progress-back').click();
+    await expect(pair).toBeVisible();
+  });
+
+  test('says what is missing when a species has no pair', async ({ page }) => {
+    await openTargets(page, 'beewasp');
+    await createTarget(page, 'Bees');
+    await page.getByTestId('target-start').selectOption('best');
+    await page.locator('[data-view="progress"]').click();
+    await expect(page.getByTestId('guide-breed-now')).toContainText('You have 0 usable males and 1 usable female');
+  });
+
+  for (const width of [1200, 1400]) {
+    test(`fits at ${width}px without sideways scrolling`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await openTargets(page);
+      await createTarget(page);
+      await page.getByTestId('target-scope').selectOption('Kurbone');
+      await page.locator('[data-view="progress"]').click();
+      expect(
+        await page.getByTestId('breeding-guide').evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      await page.getByTestId('guide-pair').getByRole('button').click();
+      for (const id of ['progress-grid', 'pair-progress']) {
+        const overflow = await page.getByTestId(id).evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(overflow, id).toBeLessThanOrEqual(0);
+      }
+    });
+  }
+});
