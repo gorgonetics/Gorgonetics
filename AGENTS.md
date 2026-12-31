@@ -45,6 +45,7 @@ Gorgonetics is a native desktop app for genetic breeding analysis in Project Gor
 - **`settingsService.ts`**: User preferences (key-value store)
 - **`demoService.ts`**: First-launch gene template + demo pet loading
 - **`publishedImpactsService.ts`**: Bundled published gene impacts (`assets/impacts/`), laid under the player's own study
+- **`targetGenomeService.ts`**: Saved target genomes (wanted genes per species, one active)
 
 ### Stores (`src/lib/stores/`)
 - **`pets.js`**: Pet list, selection, gene editing state, tab state
@@ -62,7 +63,7 @@ Gorgonetics is a native desktop app for genetic breeding analysis in Project Gor
 
 ### Database
 - SQLite via tauri-plugin-sql (single file, `gorgonetics.db`)
-- Tables: `genes` (gene effects), `pets` (pet data + genome JSON), `pet_images` (gallery metadata), `settings` (key-value preferences)
+- Tables: `genes` (gene effects), `pets` (pet data + genome JSON), `pet_images` (gallery metadata), `settings` (key-value preferences), `target_genomes` (breeding targets, kept apart from pets)
 - Schema versioning via PRAGMA user_version + migration engine
 - No auth tables (single-user desktop app)
 
