@@ -26,9 +26,22 @@ interface Props {
   onStep: (gene: string) => void;
   onSelect: (gene: string) => void;
   onRow: (genes: readonly string[]) => void;
+  /** The best genes are not known yet, so a chromosome cannot be set. */
+  rowsLocked?: boolean;
 }
 
-const { geneIds, targets, makeCell, faded, selected, rowIsBest, onStep, onSelect, onRow }: Props = $props();
+const {
+  geneIds,
+  targets,
+  makeCell,
+  faded,
+  selected,
+  rowIsBest,
+  onStep,
+  onSelect,
+  onRow,
+  rowsLocked = false,
+}: Props = $props();
 
 let containerEl = $state<HTMLElement | null>(null);
 let containerWidth = $state(0);
@@ -66,6 +79,18 @@ $effect(() => {
   return () => ro.disconnect();
 });
 
+/** The cell above or below, or the nearest one when that chromosome has no gene there. */
+function cellInNextRow(cell: HTMLElement, step: 1 | -1): HTMLElement | null {
+  const column = (el: Element) => el.closest('td')?.cellIndex ?? 0;
+  const row = cell.closest('tr');
+  const next = step < 0 ? row?.previousElementSibling : row?.nextElementSibling;
+  const from = column(cell);
+  return Array.from(next?.querySelectorAll<HTMLElement>('.gene-cell[data-gene-id]') ?? []).reduce<HTMLElement | null>(
+    (best, el) => (best && Math.abs(column(best) - from) <= Math.abs(column(el) - from) ? best : el),
+    null,
+  );
+}
+
 // Delegated on the container, as the genome view does: the cells are the
 // controls and the container stays a plain wrapper.
 $effect(() => {
@@ -77,6 +102,11 @@ $effect(() => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       onStep(cell.dataset.geneId ?? '');
+      return;
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      cellInNextRow(cell, event.key === 'ArrowUp' ? -1 : 1)?.focus();
       return;
     }
     const cells = Array.from(el.querySelectorAll<HTMLElement>('.gene-cell[data-gene-id]'));
@@ -113,6 +143,7 @@ $effect(() => {
             <button
               type="button"
               class="row-btn"
+              disabled={rowsLocked}
               title="{action} chromosome {row.chromosome}"
               aria-label="{action} chromosome {row.chromosome}"
               onclick={() => onRow(row.genes)}

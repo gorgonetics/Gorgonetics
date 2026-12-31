@@ -1,6 +1,7 @@
 <script lang="ts">
 import { importDatabase, type LoadedBackup } from '#lib/services/backupService.js';
 import { appState } from '#lib/stores/pets.js';
+import { targetEditor } from '#lib/stores/targetEditor.svelte.js';
 import type { ImportMode } from '#lib/types/index.js';
 import { errorMessage } from '#lib/utils/error.js';
 import { focusTrap } from '#lib/utils/focusTrap.js';
@@ -54,6 +55,8 @@ async function handleImport() {
   } catch (err) {
     onResult({ type: 'error', message: `Import failed: ${errorMessage(err)}` });
   }
+  // The Target view can be open under this dialog, and its targets may have been replaced.
+  await targetEditor.reload();
   importing = false;
   onClose();
 }

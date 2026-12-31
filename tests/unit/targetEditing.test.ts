@@ -143,4 +143,15 @@ describe('gainsOver', () => {
     const off = gainsOver(loci, targets, GENES, undefined, (g) => g.breed === 'Kurbone');
     expect(off.byAttribute.get('virility')?.unmeasuredUp).toBe(1);
   });
+
+  it("takes off the animal's own breed genes when the target is another breed's", () => {
+    const table = { ...GENES, '09A1': gene('Toughness+', 'None', 'Standardbred') };
+    const loci = new Map([['09A1', x]]);
+    const other = (g: ParsedGeneRecord) => g.breed !== '' && g.breed !== 'Standardbred';
+    const lost = gainsOver(loci, new Map(), table, undefined, other, 'Kurbone');
+    expect(lost.byAttribute.get('toughness')?.unmeasuredDown).toBe(1);
+    // The same breed, or generic genes only, takes nothing off.
+    expect(gainsOver(loci, new Map(), table, undefined, other, 'Standardbred').byAttribute.size).toBe(0);
+    expect(gainsOver(loci, new Map(), table, undefined, other).byAttribute.size).toBe(0);
+  });
 });
