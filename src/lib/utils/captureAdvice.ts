@@ -15,7 +15,7 @@
  *    foals, so this is a strict test.
  *
  *  - **The target genome** — the species has an active one, and the animal is
- *    worth a slot for it (`captureTarget`).
+ *    worth a capture for it (`captureTarget`), even when its slots are full.
  *
  * Everything else is shown as information, because with a small stable nearly
  * every animal brings something:
@@ -32,7 +32,7 @@
  */
 
 import { Gender, GeneType } from '#lib/types/index.js';
-import { type TargetAdvice, targetCalls } from '#lib/utils/captureTarget.js';
+import type { TargetAdvice } from '#lib/utils/captureTarget.js';
 import {
   type Allele,
   type BenefitSlot,
@@ -190,7 +190,7 @@ export type CaptureInfo =
   | { kind: 'quality'; share: number; weakest: { id: number; name: string; share: number } };
 
 export interface CaptureAdvice {
-  /** True when it brings a pinned allele, breeds better foals or is worth a slot for the target. */
+  /** True when it brings a pinned allele, breeds better foals or is worth one for the target. */
   capture: boolean;
   /** The pinned hunt targets it brings for its sex. */
   pinned: HuntTarget[];
@@ -239,7 +239,6 @@ export function captureAdvice({
   const unseen = neverSeen.filter((a) => !listed.has(pinKey(a.geneId, a.allele)));
   if (unseen.length > 0) info.push({ kind: 'never-seen', alleles: unseen });
   if (quality !== null) info.push({ kind: 'quality', share: quality.share, weakest: quality.weakest });
-  const capture =
-    pinned.length > 0 || (breeding !== null && breedsBetter(breeding)) || (target !== null && targetCalls(target));
+  const capture = pinned.length > 0 || (breeding !== null && breedsBetter(breeding)) || target?.worth === true;
   return { capture, pinned, breeding, target, info };
 }

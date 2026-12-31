@@ -274,8 +274,11 @@ describe('assessWildPet', () => {
     expect(advice.capture).toBe(true);
     expect(advice.target?.brings.map((b) => [result.target?.list[b.index].gene, b.kind])).toEqual([['01A2', 'new']]);
 
-    // Worth it, but the slots hold the line only.
+    // Full slots do not change the answer. They hold the line only, so nobody can go.
     const full = await assessWildPet({ wild, pets: items, target: { genes, options: { room: 2 } } });
-    expect(full.advice[Gender.MALE]).toMatchObject({ capture: false, target: { worth: true, room: { kind: 'full' } } });
+    expect(full.advice[Gender.MALE]).toMatchObject({
+      capture: true,
+      target: { worth: true, room: { kind: 'full', release: null } },
+    });
   });
 });

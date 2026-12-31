@@ -36,7 +36,7 @@ import {
   type HuntAllele,
   pinKey,
 } from '#lib/utils/captureAdvice.js';
-import { type AdviceWords, targetCalls, verdictText } from '#lib/utils/captureTarget.js';
+import { type AdviceWords, verdictText } from '#lib/utils/captureTarget.js';
 import { effectText, targetEffect } from '#lib/utils/foalOutlook.js';
 import { parseBreedLockWeight } from '#lib/utils/geneticQuality.js';
 import { keyedResource } from '#lib/utils/keyedResource.svelte.js';
@@ -396,7 +396,7 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
                 </div>
                 {#if advice.target}
                   {@const text = verdictText(advice.target, words)}
-                  <p class="cv-why" class:met={targetCalls(advice.target)} data-testid="capture-target-verdict">
+                  <p class="cv-why" class:met={advice.target.worth} data-testid="capture-target-verdict">
                     🎯 {text.title}. {text.why}
                   </p>
                 {/if}

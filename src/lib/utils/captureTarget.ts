@@ -70,11 +70,12 @@ export type CaptureRoom =
   /** The plan counts on it, and no longer on these. */
   | { kind: 'replaces'; releases: Release[] }
   /**
-   * The slots are full. `behind`: with animals that matter more to the plan.
-   * Otherwise it matters more than one, but no animal can be named to go. The
-   * plan would count on it with `needs` slots.
+   * The slots are full with animals the plan puts first. `release` is the one
+   * to let go for it, one that costs no gene if there is one. Null when all of
+   * them are in the line, starred or benched. The plan would count on it by
+   * itself with `needs` slots.
    */
-  | { kind: 'full'; behind: boolean; needs: number }
+  | { kind: 'full'; release: Release | null; needs: number }
   /** The plan would not count on it, whatever the number of slots. */
   | { kind: 'unused' };
 
@@ -144,9 +145,10 @@ export function targetAdvice(
     );
 
   // The plan with it in the stable, around the same line.
-  const withIt = (room: number) =>
+  const withIt = (room: number, pinned = options.pinned) =>
     buildGuide(genes, [...stable, wild], {
       ...options,
+      pinned,
       room,
       picked: { sire: line.sire?.id, dam: line.dam?.id },
     });
@@ -163,7 +165,15 @@ export function targetAdvice(
     if (!isIn || (releases.length === 0 && before.uses.length >= total)) {
       let needs = Math.max(total, before.uses.length) + 1;
       while (needs <= stable.length && !counts(withIt(needs))) needs++;
-      return { kind: 'full', behind: !isIn, needs };
+      // The plan as it is when it has to hold this animal. Its releases start with those that lose nothing.
+      // One is let go, so a gene is lost only when no other animal has it, in the plan or not.
+      const others = (r: Release) => [...stable, wild].filter((p) => p.id !== r.member.pet.id);
+      const forced = withIt(total, new Set([...(options.pinned ?? []), wild.id]))
+        .releases.map((r) => ({ ...r, lost: r.lost.filter((i) => !others(r).some((p) => (p.copies[i] ?? 0) > 0)) }))
+        .sort((x, y) => x.lost.length - y.lost.length);
+      const leaves = (list: readonly Release[]) => list.find((r) => had.has(r.member.pet.id)) ?? list[0];
+      const release = leaves(forced.filter((r) => r.lost.length === 0)) ?? leaves(forced) ?? null;
+      return { kind: 'full', release, needs };
     }
     if (releases.length > 0) return { kind: 'replaces', releases };
     const foals = before.crosses.filter((c) => c.room.slot).length;
@@ -198,9 +208,6 @@ export function targetAdvice(
     room,
   };
 }
-
-/** Whether the target alone calls for a capture: it is worth one, and it has a place to go. */
-export const targetCalls = (advice: TargetAdvice) => advice.worth && advice.room.kind !== 'full';
 
 export interface AdviceWords {
   targetName: string;
@@ -249,10 +256,7 @@ export function verdictText(a: TargetAdvice, words: AdviceWords): { title: strin
   }
   if (a.worth) {
     return {
-      title:
-        a.room.kind === 'full'
-          ? `Worth capturing for ${targetName}, but there is no room`
-          : `Worth capturing for ${targetName}`,
+      title: `Worth capturing for ${targetName}`,
       why: parts.join(' '),
     };
   }
@@ -311,8 +315,15 @@ export function roomText(a: TargetAdvice, words: AdviceWords, slots: number | un
   switch (a.room.kind) {
     case 'unused':
       return 'The plan would not count on it, so it would only take a place in your stable.';
-    case 'full':
-      return `There is no room in the ${limit} for this target: ${a.room.behind ? 'they go to pets that bring more for fewer genes to recover' : 'no pet in the plan can go for it'}. With ${a.room.needs} slots it would have a place.`;
+    case 'full': {
+      const full = `The ${limit} for this target ${slots === 1 ? 'is' : 'are'} full.`;
+      const later = `Next steps puts other pets first until it has ${a.room.needs} slots.`;
+      const go = a.room.release;
+      if (!go) return `${full} No pet can be released for it: all are in your main line, starred or benched. ${later}`;
+      const name = nameOf(go.member.pet.id);
+      if (go.lost.length === 0) return `${full} To make room, release ${name}: that loses no target gene. ${later}`;
+      return `${full} No pet can be released without losing a target gene. The least loss is ${name}, with ${listed(go.lost, id)}. ${later}`;
+    }
     case 'foal':
       return `It would take one of the ${limit} for this target that the plan holds for a ${foal}.`;
     case 'replaces': {
