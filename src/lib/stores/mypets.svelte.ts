@@ -66,6 +66,21 @@ export function clearMyPetsSelection(): void {
   myPetsView.selectedIds = new Set();
 }
 
+/** Filter My Pets to every stabled pet, with no other filter that could hide one. */
+export function showStabledPets(): void {
+  Object.assign(myPetsView, {
+    search: '',
+    species: '',
+    breed: '',
+    gender: '',
+    starredOnly: false,
+    stabledOnly: true,
+    petQualityOnly: false,
+    wildOnly: false,
+    tags: [],
+  });
+}
+
 /** Ask My Pets to open a pet's detail (used from other destinations). */
 export function requestOpenPet(id: number): void {
   myPetsView.openPetId = id;

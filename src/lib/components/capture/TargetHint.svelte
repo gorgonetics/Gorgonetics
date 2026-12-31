@@ -8,6 +8,7 @@
 import TargetGrid, { type TargetCell } from '#lib/components/breeding/TargetGrid.svelte';
 import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import type { TargetReading } from '#lib/services/captureService.js';
+import { stableSpace } from '#lib/stores/stableSpace.js';
 import { Gender } from '#lib/types/index.js';
 import {
   type AdviceWords,
@@ -136,7 +137,8 @@ const copiesText = (gene: string, target: 'D' | 'R') => {
     <p class="ct-note" role="alert">Could not load the effect sizes, so every effect counts as 1 point here.</p>
   {/if}
   <p data-testid="capture-cost"><strong>Cost</strong>: {costText(advice, words)}</p>
-  <StableSpaceLine />
+  <!-- With too many pets, the Capture tab warns at its top. -->
+  {#if !$stableSpace?.over}<StableSpaceLine />{/if}
   {#each rooms as r (r.sex)}
     <p data-testid="capture-room">
       <strong>Room{r.sex ? ` as a ${r.sex === Gender.MALE ? 'male' : 'female'}` : ''}</strong>: {r.text}

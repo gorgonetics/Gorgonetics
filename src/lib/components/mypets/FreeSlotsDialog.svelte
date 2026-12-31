@@ -37,6 +37,7 @@
  */
 import { get } from 'svelte/store';
 import BreedSelector from '#lib/components/shared/BreedSelector.svelte';
+import StableOverWarning from '#lib/components/shared/StableOverWarning.svelte';
 import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
 import { protectedBestOf, type SafeCullSet, safeCullSet } from '#lib/services/geneticQualityService.js';
 import {
@@ -349,13 +350,15 @@ async function release() {
       </div>
       {#if aim}
         <div class="space-row">
-          <StableSpaceLine />
+          <StableSpaceLine onShow={onClose} />
           {#if needed !== null}
             <p class="msg subtle" data-testid="free-slots-need">
               {aim.pairs === 0 ? 'There is no pair to breed now' : `The ${pluralise(aim.pairs, 'pair')} to breed now ${aim.pairs === 1 ? 'needs' : 'need'} ${pluralise(aim.pairs, 'space')}`}, so {needed === 0 ? 'no release is needed' : `${pluralise(needed, 'pet')} must go first`}.
             </p>
           {/if}
         </div>
+      {:else}
+        <StableOverWarning onShow={onClose} />
       {/if}
       <div class="options-row">
         {#if !aim}

@@ -15,6 +15,7 @@ import TargetHint from '#lib/components/capture/TargetHint.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import PageHeader from '#lib/components/shared/PageHeader.svelte';
 import PetActions from '#lib/components/shared/PetActions.svelte';
+import StableOverWarning from '#lib/components/shared/StableOverWarning.svelte';
 import { assessWildPet, projectWildAttributes } from '#lib/services/captureService.js';
 import { getAllAttributeNames, getAllAttributes, normalizeSpecies } from '#lib/services/configService.js';
 import { publishedImpactsChanges } from '#lib/services/publishedImpactsService.js';
@@ -340,6 +341,7 @@ function breedingWhy(b: BreedingComparison, s: Gender): string {
   <PageHeader subtitle="Capture or let go the wild horse you just analysed. A capture is suggested only for an allele you pinned, {target ? 'for what your active target needs, ' : ''}or when it is a better parent than your weakest horse of its sex: a capture starts a cooldown, and stable space is small." />
 
   <div class="cv-body">
+    <StableOverWarning />
     {#if !wild}
       <EmptyState
         icon="🌿"

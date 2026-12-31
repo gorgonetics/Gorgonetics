@@ -1,10 +1,14 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import StableOverWarning from '#lib/components/shared/StableOverWarning.svelte';
 import StableSpaceLine from '#lib/components/shared/StableSpaceLine.svelte';
-import { pets } from '#lib/stores/pets.js';
+import { getMyPetsFilters, myPetsView } from '#lib/stores/mypets.svelte.js';
+import { activeTab, pets } from '#lib/stores/pets.js';
 import { settings } from '#lib/stores/settings.js';
 import type { Pet } from '#lib/types/index.js';
+import { filterPets } from '#lib/utils/petFilter.js';
 import { parseStableSize, releasesNeeded, stableSpace } from '#lib/utils/stableSpace.js';
 
 vi.mock('#lib/services/settingsService.js', async (original) => ({
@@ -62,10 +66,46 @@ describe('StableSpaceLine', () => {
     expect(line()).toBe('5 of stable spaces free (24 stabled, all species).');
     expect(input().value).toBe('29');
     await fireEvent.change(input(), { target: { value: '20' } });
-    expect(line()).toContain('24 pets are stabled here, but your stable size is : 4 too many');
+    // Too many pets: the warning takes the place of the line, with the size still editable.
+    expect(screen.queryByTestId('stable-space')).toBeNull();
+    expect(screen.getByTestId('stable-over').textContent).toContain('4 too many');
     await fireEvent.change(input(), { target: { value: '0' } });
     expect(input().value).toBe('20');
     await fireEvent.change(input(), { target: { value: '' } });
     expect(get(settings)['stable.size']).toBeNull();
+  });
+
+  it('warns only when more pets are marked stabled than the size', () => {
+    pets.set(stable(24, 6));
+    render(StableOverWarning);
+    const warning = () => screen.queryByTestId('stable-over')?.textContent?.replace(/\s+/g, ' ') ?? null;
+    expect(warning()).toBeNull();
+    for (const [size, tooMany] of [
+      [25, null],
+      [24, null],
+      [23, 1],
+      [20, 4],
+    ] as const) {
+      settings.set({ 'stable.size': size });
+      flushSync();
+      if (tooMany === null) expect(warning()).toBeNull();
+      else expect(warning()).toContain(`24 pets are marked stabled, but your stable size is : ${tooMany} too many`);
+    }
+  });
+
+  it('shows every stabled pet in My Pets, whatever was filtered before', async () => {
+    const all = stable(24, 6);
+    pets.set(all);
+    settings.set({ 'stable.size': 20 });
+    activeTab.set('capture');
+    Object.assign(myPetsView, { search: 'x', species: 'horse', breed: 'b', gender: 'Male', starredOnly: true });
+    Object.assign(myPetsView, { petQualityOnly: true, wildOnly: true, tags: ['t'] });
+    const onShow = vi.fn();
+    render(StableOverWarning, { onShow });
+    await fireEvent.click(screen.getByTestId('stable-over-show'));
+    expect(get(activeTab)).toBe('mypets');
+    expect(filterPets(all, getMyPetsFilters())).toHaveLength(24);
+    expect(onShow).toHaveBeenCalledOnce();
+    myPetsView.stabledOnly = false;
   });
 });

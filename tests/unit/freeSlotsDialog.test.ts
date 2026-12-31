@@ -537,6 +537,12 @@ describe('with an active target genome', () => {
     const value = () => (container.querySelector('[data-testid="free-slots-count"]') as HTMLInputElement).value;
     await waitFor(() => expect(items(container).length).toBeGreaterThan(0));
     expect(value()).toBe('6');
+    // Too many pets is a warning with or without a target.
+    expect(container.querySelector('[data-testid="stable-over"]')).toBeNull();
+    settings.set({ ...getDefaultSettings(), 'stable.size': pets.length - 1 });
+    await waitFor(() =>
+      expect(container.querySelector('[data-testid="stable-over"]')?.textContent).toContain('1 too many'),
+    );
     cleanup();
     settings.set(getDefaultSettings());
     await aim(true);

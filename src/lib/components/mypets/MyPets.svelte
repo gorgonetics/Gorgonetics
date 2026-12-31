@@ -21,6 +21,7 @@ import DetailOverlay from '#lib/components/shared/DetailOverlay.svelte';
 import EmptyState from '#lib/components/shared/EmptyState.svelte';
 import FilterBar from '#lib/components/shared/FilterBar.svelte';
 import PageHeader from '#lib/components/shared/PageHeader.svelte';
+import StableOverWarning from '#lib/components/shared/StableOverWarning.svelte';
 import { isPlaceholderConfig } from '#lib/firebase.js';
 import { canRecordLooks } from '#lib/services/appearanceService.js';
 import { getSupportedSpecies, normalizeSpecies } from '#lib/services/configService.js';
@@ -286,6 +287,7 @@ const canShareAll = $derived(!isPlaceholderConfig && shareablePets.length > 0);
         />
       {/snippet}
     </PageHeader>
+    <div class="mp-over"><StableOverWarning /></div>
 
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
@@ -517,6 +519,8 @@ const canShareAll = $derived(!isPlaceholderConfig && shareablePets.length > 0);
 
   .mp-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .mp-main.hidden { display: none; }
+  .mp-over { flex: none; padding: 0 var(--space-2xl); }
+  .mp-over :global(.stable-over) { margin: var(--space-sm) 0; }
   .mp-table { position: relative; flex: 1; min-height: 0; overflow: auto; }
   .mp-empty { height: 100%; display: flex; align-items: center; justify-content: center; }
 
